@@ -1,6 +1,8 @@
 {% extends "base.html" %}
+{% from "_macros.html" import brand %}
 {% block body %}
 <div class="login card">
+  {{ brand() }}
   <h1>{{ m.names[0] }} – {{ m.names[1] }}</h1>
   <p>{{ m.played }} {{ m.time }}{% if m.place %}<br>{{ m.place }}{% endif %}</p>
   {% if not m.planned %}<p class="muted">This game has already been played or started.</p>

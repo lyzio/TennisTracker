@@ -55,3 +55,7 @@ td.name{text-align:left;font-weight:600}
 .login input.pin{font-size:1.5rem}
 input.pin{text-align:center;letter-spacing:.35em}
 summary small{font-weight:400;margin-left:6px}
+nav a.brand{flex:0 0 auto;padding:7px 4px 3px 10px}
+nav a.brand img{display:block;border-radius:8px;box-shadow:0 0 0 1px #ffffff40}
+.logo{display:block;margin:6px auto 0}
+.wordmark{margin:8px 0 16px;font-weight:800;letter-spacing:.08em}

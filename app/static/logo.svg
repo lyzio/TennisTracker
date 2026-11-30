@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#14432f"/>
+  <path d="M0 400 H512 M256 400 V512" stroke="#ffffff" stroke-opacity=".28" stroke-width="12" fill="none"/>
+  <g stroke="#d6f23c" stroke-width="22" stroke-linecap="round" fill="none">
+    <path d="M58 268 Q92 232 128 214" stroke-opacity=".35"/>
+    <path d="M74 336 Q106 300 146 276" stroke-opacity=".6"/>
+  </g>
+  <clipPath id="b"><circle cx="292" cy="216" r="150"/></clipPath>
+  <circle cx="292" cy="216" r="150" fill="#d6f23c"/>
+  <g clip-path="url(#b)" fill="none" stroke="#ffffff" stroke-width="20">
+    <path d="M166 90 C262 150 262 282 166 342"/>
+    <path d="M418 90 C322 150 322 282 418 342"/>
+  </g>
+</svg>

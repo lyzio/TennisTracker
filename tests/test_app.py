@@ -61,6 +61,10 @@ def q(sql, *args):
     return rows
 
 
+def calendar_of(msg):
+    return next(p for p in msg.walk() if p.get_content_type() == "text/calendar").get_content()
+
+
 class Web(unittest.TestCase):
     def setUp(self):
         web.limiter.clear()
@@ -190,7 +194,7 @@ class Web(unittest.TestCase):
         self.assertEqual(thread.call_count, 1)
         self.assertEqual("on its way" in a, "on its way" in b)
         msg = thread.call_args.kwargs["args"][0][0]
-        path = re.search(r"https://tennis\.test(/set-pin/[\w-]+)", msg.get_content()).group(1)
+        path = re.search(r"https://tennis\.test(/set-pin/[\w-]+)", msg.get_body(("plain",)).get_content()).group(1)
         q("update players set token_expires=1")
         self.assertIn("expired", anon.get(path, follow_redirects=True).text)
 
@@ -201,6 +205,28 @@ class Web(unittest.TestCase):
         self.assertTrue(self.logged_in(c))
         self.assertTrue(self.logged_in(self.login("Bo", "907214")))
         self.assertEqual(q("select email from players where name='Bo'"), [("new@x.se",)])
+
+    def test_designed_mail(self):
+        ake = self.login("Åke")
+        self.post(self.admin, "/admin", action="save", id=str(self.ids["Bo"]), name="Bo",
+                  full_name="Bo <b>x</b>", email="bo@x.se")
+        _, mid = self.new(ake, "Åke", "Bo", action="plan", time="18:00", place="<img src=x>")
+        self.post(ake, f"/match/{mid}/invite")
+        msg = next(m for m in self.sent if m["To"] == "bo@x.se")
+        html = msg.get_body(("html",)).get_content()
+        for part in ("TENNIS TRACKER", "Saturday 5 December 2026", "&lt;img src=x&gt;", "Bo &lt;b&gt;", "/rsvp/"):
+            self.assertIn(part, html)
+        self.assertNotIn("<img src=x>", html)
+        images = [p for p in msg.walk() if p.get_content_type() == "image/png"]
+        self.assertEqual(len(images), 1)
+        self.assertIn("cid:" + images[0]["Content-ID"][1:-1], html)
+        self.assertIn("text/calendar", [p.get_content_type() for p in msg.walk()])
+        self.assertIn("Hi Bo", msg.get_body(("plain",)).get_content())
+        self.sent.clear()
+        self.post(ake, f"/match/{mid}/delete", sure="1")
+        html = self.sent[0].get_body(("html",)).get_content()
+        self.assertIn("Game cancelled", html)
+        self.assertNotIn("/rsvp/", html)
 
     def test_name_shown_separately_from_nickname(self):
         bo = self.login("Bo")
@@ -233,7 +259,7 @@ class Web(unittest.TestCase):
         body = mails["bo@x.se"].get_body(("plain",)).get_content()
         path = re.search(r"https://tennis\.test(/rsvp/[\w-]+)", body).group(1)
         self.assertNotIn("/rsvp/", mails["ake@x.se"].get_body(("plain",)).get_content())
-        ics = next(mails["bo@x.se"].iter_attachments()).get_content()
+        ics = calendar_of(mails["bo@x.se"])
         ics = ics.decode() if isinstance(ics, bytes) else ics
         self.assertIn("DTSTART:20261205T170000Z", ics)              # 18:00 in Stockholm
         self.assertIn("LOCATION:Hall 2\\; court\\, 1", ics)
@@ -254,7 +280,7 @@ class Web(unittest.TestCase):
         self.sent.clear()
         self.post(ake, f"/match/{mid}/delete", sure="1")
         self.assertEqual(len(self.sent), 2)
-        self.assertIn("METHOD:CANCEL", self.sent[0].as_string() + str(next(self.sent[0].iter_attachments()).get_content()))
+        self.assertIn("METHOD:CANCEL", self.sent[0].as_string() + str(calendar_of(self.sent[0])))
         self.assertEqual(q("select count(*) from invites"), [(0,)])
 
     def test_planned_start(self):

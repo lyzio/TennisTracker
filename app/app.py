@@ -258,6 +258,18 @@ def logout():
     return redirect(url_for("login"))
 
 
+# ---------- mail layout ----------
+def designed(**content):
+    """The HTML version of a mail. Everything in `content` is escaped by the template."""
+    template = app.jinja_env.get_template("mail.html")
+    return lambda cid: template.render(logo_cid=cid, **content)
+
+
+def nice_date(iso):
+    d = dt.date.fromisoformat(iso)
+    return f"{d:%A} {d.day} {d:%B %Y}"
+
+
 # ---------- PIN links ----------
 def make_pin_link(pid, hours, base):
     token = secrets.token_urlsafe(32)
@@ -271,7 +283,12 @@ def pin_mail(p, link, lasts):
     return mail.message(p["email"], "Tennis: choose your PIN",
                         f"Hi {display(p)},\n\nChoose your 6-digit PIN for the tennis tracker here:\n{link}\n\n"
                         f"Your nickname is: {p['name']}\nThe link works once, for {lasts}.\n"
-                        "If you did not expect this mail you can ignore it.\n")
+                        "If you did not expect this mail you can ignore it.\n",
+                        html=designed(title="Choose your PIN",
+                                      intro=[f"Hi {display(p)}, set your own 6-digit PIN for the tennis tracker."],
+                                      details=[("Nickname", p["name"]), ("Link valid", f"once, for {lasts}")],
+                                      button=("Choose PIN", link),
+                                      footer="If you did not expect this mail you can ignore it."))
 
 
 @app.route("/forgot", methods=["GET", "POST"])
@@ -372,7 +389,10 @@ def admin_action(f):
         to = f.get("email", "").strip()
         if mail.enabled() and mail.valid_address(to):
             errors = []
-            failed = mail.send([mail.message(to, "Tennis: test mail", "Mail from the tennis tracker works.\n")], errors)
+            failed = mail.send([mail.message(to, "Tennis: test mail", "Mail from the tennis tracker works.\n",
+                                              html=designed(title="Mail works",
+                                                            intro=["This is a test from the tennis tracker."]))],
+                               errors)
             flash("Could not send. " + " ".join(errors) if failed else "Test mail accepted by the mail server.")
         else:
             flash("Check the address and the mail settings.")
@@ -742,14 +762,29 @@ def invite_mail(m, invite, kind):
         lines.append(f"Where: {m['place']}")
     if m["note"]:
         lines.append(f"Note:  {m['note']}")
+    button = None
     if not cancelled and invite["answer"] != "yes":
-        lines += ["", "Accept or decline:", f"{mail.PUBLIC_URL}/rsvp/{rsvp_token(invite)}"]
+        button = ("Accept or decline", f"{mail.PUBLIC_URL}/rsvp/{rsvp_token(invite)}")
+        lines += ["", "Accept or decline:", button[1]]
     host = urlsplit(mail.PUBLIC_URL).hostname
-    ics = mail.calendar(f"{m['uid']}@{host}", m["sequence"] + int(cancelled), m["played"], m["time"], title, m["place"],
-                        m["note"], cancel=cancelled)
+    ics = mail.calendar(f"{m['uid']}@{host}", m["sequence"] + int(cancelled), m["played"], m["time"], title,
+                        m["place"], m["note"], cancel=cancelled)
     subject = {"invited": "Invitation", "changed": "Changed", "cancelled": "Cancelled"}[kind]
+    heading, intro = {
+        "invited": ("You're invited to play", f"Hi {invite['name']}, are you up for a game?"),
+        "changed": ("The game has changed", f"Hi {invite['name']}, here are the new details."),
+        "cancelled": ("Game cancelled", f"Hi {invite['name']}, this game is off."),
+    }[kind]
+    sets = "One set" if m["best_of"] == 1 else f"Best of {m['best_of']} sets"
+    details = [("Date", nice_date(m["played"])), ("Time", m["time"] or "Not set")]
+    details += [(label, value) for label, value in (("Place", m["place"]), ("Note", m["note"])) if value]
+    details.append(("Format", sets))
+    html = designed(title=heading, intro=[intro], players=m["names"], details=details, button=button,
+                    alert=cancelled,
+                    footer="The attached calendar file " + ("removes the game from" if cancelled else "adds the game to")
+                    + " your calendar.")
     return mail.message(invite["email"], f"{subject}: {title[8:]}, {when}", "\n".join(lines) + "\n",
-                        ics=ics, cancel=cancelled)
+                        ics=ics, cancel=cancelled, html=html)
 
 
 def report(failed, total, what):

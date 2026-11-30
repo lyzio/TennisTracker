@@ -5,6 +5,8 @@ import re
 import smtplib
 import ssl
 from email.message import EmailMessage
+from email.utils import make_msgid
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 HOST = os.environ.get("SMTP_HOST", "").strip()
@@ -26,10 +28,20 @@ def valid_address(a):
     return len(a) <= 120 and bool(re.fullmatch(r"[^@\s,;<>()\"\\]+@[^@\s,;<>()\"\\]+\.[^@\s,;<>()\"\\]+", a))
 
 
-def message(to, subject, text, ics=None, cancel=False):
+LOGO = (Path(__file__).parent / "static" / "logo-mail.png").read_bytes()
+
+
+def message(to, subject, text, ics=None, cancel=False, html=None):
+    """`html` is a function that gets the logo's Content-ID and returns the page."""
     m = EmailMessage()
     m["From"], m["To"], m["Subject"] = SENDER, to, subject
     m.set_content(text)
+    if html:
+        cid = make_msgid(domain="tennis")
+        m.add_alternative(html(cid[1:-1]), subtype="html")
+        # The logo travels inside the mail, so nothing is fetched when it is opened.
+        m.get_payload()[1].add_related(LOGO, maintype="image", subtype="png", cid=cid,
+                                       disposition="inline", filename="logo.png")
     if ics:
         m.add_attachment(ics.encode(), maintype="text", subtype="calendar", filename="tennis.ics",
                          params={"method": "CANCEL" if cancel else "PUBLISH", "charset": "utf-8"})

@@ -1,5 +1,5 @@
 // Only an offline notice is cached. Scores and pages always come from the server.
-const CACHE = "tennis-v1";
+const CACHE = "tennis-v2";
 const FILES = ["/static/offline.html", "/static/style.css"];
 
 self.addEventListener("install", (e) => {

@@ -1,3 +1,8 @@
+{% macro brand() %}
+<img class="logo" src="{{ url_for('static', filename='logo.svg') }}" alt="" width="88" height="88">
+<p class="wordmark">TENNIS TRACKER</p>
+{% endmacro %}
+
 {% macro matchlist(ms) %}
 <ul class="matches">
 {% for m in ms %}

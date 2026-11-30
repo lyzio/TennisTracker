@@ -1,7 +1,9 @@
 {% extends "base.html" %}
+{% from "_macros.html" import brand %}
 {% from "_macros.html" import pinfield %}
 {% block body %}
 <div class="login card">
+  {{ brand() }}
   <h1>Hi {{ display(p) }}</h1>
   <p>Choose your own 6-digit PIN. Log in with the nickname <b>{{ p.name }}</b>.</p>
   <form method="post">

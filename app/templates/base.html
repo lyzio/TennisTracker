@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#14432f">
 <meta name="robots" content="noindex">
 <title>{% block title %}Tennis{% endblock %}</title>
-<link rel="icon" href="{{ url_for('static', filename='ball.svg') }}">
+<link rel="icon" href="{{ url_for('static', filename='logo.svg') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 <link rel="manifest" href="{{ url_for('manifest') }}">
 <link rel="apple-touch-icon" href="{{ url_for('static', filename='apple-touch-icon.png') }}">
@@ -16,6 +16,7 @@
 <body>
 {% if g.admin or g.player %}
 <nav>
+  <a class="brand" href="{{ url_for('index') }}" aria-label="Tennis Tracker, matches"><img src="{{ url_for('static', filename='logo.svg') }}" alt="" width="34" height="34"></a>
   {% for ep, label in [('index','Matches'),('new_match','New'),('stats_page','Stats'),(('admin','Admin') if g.admin else ('me','Me')),('rules','Rules')] %}
   <a href="{{ url_for(ep) }}" {% if request.endpoint == ep %}class="on"{% endif %}>{{ label }}</a>
   {% endfor %}
