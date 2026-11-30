@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% from "_macros.html" import pinfield %}
+{% block body %}
+<div class="login card">
+  <h1>Hi {{ p.name }}</h1>
+  <p>Choose your own 6-digit PIN. Log in with the nickname <b>{{ p.name }}</b>.</p>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <input type="text" name="username" value="{{ p.name }}" autocomplete="username" readonly hidden>
+    {{ pinfield('pin', 'New PIN') }}
+    {{ pinfield('pin2', 'Repeat PIN') }}
+    <button class="primary">Save PIN</button>
+  </form>
+</div>
+{% endblock %}

@@ -13,13 +13,19 @@ from flask import Flask, abort, flash, g, redirect, render_template, request, se
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 import scoring
+import auth
+import mail
 import stats
 
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
 DB = os.path.join(DATA_DIR, "tennis.db")
-PIN = os.environ.get("PIN", "").strip()
-if not (PIN.isdigit() and len(PIN) >= 4):
-    raise SystemExit("Set PIN (digits only, at least 4) in tennis.env")
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
+if not ADMIN_PASSWORD and os.environ.get("PIN"):
+    # Upgrade from the shared-PIN version: keep working until the .env file is updated.
+    ADMIN_PASSWORD = os.environ["PIN"].strip()
+    print("WARNING: set ADMIN_PASSWORD in tennis.env (using the old PIN as admin password)", flush=True)
+elif len(ADMIN_PASSWORD) < 10:
+    raise SystemExit("Set ADMIN_PASSWORD (at least 10 characters) in tennis.env")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS players (
@@ -41,12 +47,25 @@ CREATE TABLE IF NOT EXISTS links (
   id INTEGER PRIMARY KEY,
   match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
   url TEXT NOT NULL, label TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS invites (
+  id INTEGER PRIMARY KEY,
+  match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+  player_id INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+  nonce TEXT NOT NULL, answer TEXT NOT NULL DEFAULT '', sent REAL NOT NULL,
+  UNIQUE (match_id, player_id));
 """
 
 # Columns added after the first version; older databases get them on start.
-ADDED = {"planned": "INTEGER NOT NULL DEFAULT 0", "time": "TEXT NOT NULL DEFAULT ''",
-         "place": "TEXT NOT NULL DEFAULT ''"}
+ADDED = {
+    "matches": {"planned": "INTEGER NOT NULL DEFAULT 0", "time": "TEXT NOT NULL DEFAULT ''",
+                "place": "TEXT NOT NULL DEFAULT ''", "uid": "TEXT NOT NULL DEFAULT ''",
+                "sequence": "INTEGER NOT NULL DEFAULT 0"},
+    "players": {"email": "TEXT NOT NULL DEFAULT ''", "pin_hash": "TEXT NOT NULL DEFAULT ''",
+                "session_key": "TEXT NOT NULL DEFAULT ''", "token_hash": "TEXT NOT NULL DEFAULT ''",
+                "token_expires": "REAL NOT NULL DEFAULT 0"},
+}
 MAX_LINKS = 10
+ADMIN_HOURS = 12
 
 
 def init_db(path):
@@ -54,10 +73,11 @@ def init_db(path):
     with con:
         con.execute("PRAGMA journal_mode=WAL")
         con.executescript(SCHEMA)
-        have = {r[1] for r in con.execute("PRAGMA table_info(matches)")}
-        for col, kind in ADDED.items():
-            if col not in have:
-                con.execute(f"ALTER TABLE matches ADD COLUMN {col} {kind}")
+        for table, columns in ADDED.items():
+            have = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+            for col, kind in columns.items():
+                if col not in have:
+                    con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {kind}")
     con.close()
 
 
@@ -84,8 +104,13 @@ app.config.update(
     PERMANENT_SESSION_LIFETIME=dt.timedelta(days=90),
     MAX_CONTENT_LENGTH=32 * 1024,
 )
-# Changing the PIN logs every device out.
-PIN_MARK = hmac.new(app.config["SECRET_KEY"].encode(), PIN.encode(), hashlib.sha256).hexdigest()
+
+def sign(text):
+    return hmac.new(app.config["SECRET_KEY"].encode(), text.encode(), hashlib.sha256).hexdigest()
+
+
+# Changing the admin password ends admin sessions.
+ADMIN_MARK = sign("admin:" + ADMIN_PASSWORD)
 
 init_db(DB)
 
@@ -104,21 +129,10 @@ def close_db(_):
         g.db.close()
 
 
-# ---------- login ----------
-FAILS, FAIL_LOCK = {}, threading.Lock()
-WINDOW, PER_IP, TOTAL = 15 * 60, 5, 30
-
-
-def throttled(ip, record=False):
-    now = time.time()
-    with FAIL_LOCK:
-        for k in list(FAILS):
-            FAILS[k] = [t for t in FAILS[k] if now - t < WINDOW]
-            if not FAILS[k]:
-                del FAILS[k]
-        if record:
-            FAILS.setdefault(ip, []).append(now)
-        return len(FAILS.get(ip, [])) >= PER_IP or sum(map(len, FAILS.values())) >= TOTAL
+# ---------- sessions ----------
+limiter = auth.Limiter()
+# "admin" checks for the admin session itself and sends others to the password page.
+PUBLIC = {"static", "health", "manifest", "service_worker", "login", "admin", "admin_login", "forgot", "set_pin", "rsvp"}
 
 
 def csrf_token():
@@ -127,18 +141,29 @@ def csrf_token():
     return session["csrf"]
 
 
-app.jinja_env.globals["csrf_token"] = csrf_token
+def can_edit(m):
+    """Only the two players and the admin may change a match."""
+    return g.admin or (g.player is not None and g.player["id"] in (m["p1"], m["p2"]))
+
+
+app.jinja_env.globals.update(csrf_token=csrf_token, can_edit=can_edit, mail_enabled=mail.enabled)
 
 
 @app.before_request
 def guard():
+    g.admin, g.player = False, None
     if request.endpoint in ("static", "health", "manifest", "service_worker"):
         return
+    if session.get("admin") == ADMIN_MARK and time.time() - session.get("since", 0) < ADMIN_HOURS * 3600:
+        g.admin = True
+    elif session.get("pid") and session.get("key"):
+        g.player = db().execute("SELECT * FROM players WHERE id=? AND session_key=? AND pin_hash<>''",
+                                (session["pid"], session["key"])).fetchone()
     if request.method == "POST":
         if not hmac.compare_digest(request.form.get("csrf", "").encode(), session.get("csrf", "-").encode()):
             flash("The form had expired, please try again.")
-            return redirect(request.path if request.endpoint == "login" else url_for("index"))
-    if request.endpoint != "login" and session.get("auth") != PIN_MARK:
+            return redirect(request.path if request.endpoint in PUBLIC else url_for("index"))
+    if request.endpoint not in PUBLIC and not g.admin and g.player is None:
         return redirect(url_for("login"))
 
 
@@ -168,28 +193,235 @@ def health():
     return "ok"
 
 
+def log_in_player(pid, key):
+    session.clear()
+    session.permanent = True
+    session["pid"], session["key"] = pid, key
+
+
+def find_player(nickname):
+    wanted = clean_name(nickname).casefold()
+    for r in db().execute("SELECT * FROM players"):
+        if r["name"].casefold() == wanted:
+            return r
+    return None
+
+
+def set_player_pin(pid, pin):
+    """Store a new PIN. Logs the player out everywhere and voids any PIN link."""
+    key = secrets.token_hex(16)
+    with db():
+        db().execute("UPDATE players SET pin_hash=?, session_key=?, token_hash='', token_expires=0 WHERE id=?",
+                     (auth.hash_pin(pin), key, pid))
+    return key
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":
-        ip = request.remote_addr or "?"
-        if throttled(ip):
-            flash("Too many wrong PINs. Try again in 15 minutes.")
-            return render_template("login.html"), 429
-        if hmac.compare_digest(request.form.get("pin", "").encode(), PIN.encode()):
-            session.clear()
-            session.permanent = True
-            session["auth"] = PIN_MARK
+        nick = clean_name(request.form.get("nickname", ""))
+        who, ip = "pin:" + nick.casefold(), "ip:" + (request.remote_addr or "?")
+        # The attempt is counted before the PIN is checked, so parallel guesses can't slip through.
+        if not limiter.take((who, 900, 5), (who, auth.DAY, 20), (ip, 900, 15)):
+            flash("Too many tries. Wait a while, or ask for a new PIN link.")
+            return render_template("login.html", nickname=nick), 429
+        p = find_player(nick)
+        if auth.check_pin(p["pin_hash"] if p else "", request.form.get("pin", "")):
+            limiter.clear(who)
+            log_in_player(p["id"], p["session_key"])
             return redirect(url_for("index"))
-        throttled(ip, record=True)
-        time.sleep(1)
-        flash("Wrong PIN.")
-    return render_template("login.html")
+        flash("Wrong nickname or PIN.")
+        return render_template("login.html", nickname=nick)
+    return render_template("login.html", nickname="")
+
+
+@app.route("/admin/login", methods=["GET", "POST"])
+def admin_login():
+    if request.method == "POST":
+        ip = "admin:" + (request.remote_addr or "?")
+        if not limiter.take((ip, 900, 5), ("admin", 900, 30)):
+            flash("Too many tries. Try again in 15 minutes.")
+            return render_template("admin_login.html"), 429
+        if hmac.compare_digest(request.form.get("password", "").encode(), ADMIN_PASSWORD.encode()):
+            limiter.clear(ip)
+            session.clear()
+            session["admin"], session["since"] = ADMIN_MARK, time.time()
+            return redirect(url_for("admin"))
+        flash("Wrong password.")
+    return render_template("admin_login.html")
 
 
 @app.post("/logout")
 def logout():
     session.clear()
     return redirect(url_for("login"))
+
+
+# ---------- PIN links ----------
+def make_pin_link(pid, hours, base):
+    token = secrets.token_urlsafe(32)
+    with db():
+        db().execute("UPDATE players SET token_hash=?, token_expires=? WHERE id=?",
+                     (hashlib.sha256(token.encode()).hexdigest(), time.time() + hours * 3600, pid))
+    return f"{base}/set-pin/{token}"
+
+
+def pin_mail(p, link, lasts):
+    return mail.message(p["email"], "Tennis: choose your PIN",
+                        f"Hi {p['name']},\n\nChoose your 6-digit PIN for the tennis tracker here:\n{link}\n\n"
+                        f"Your nickname is: {p['name']}\nThe link works once, for {lasts}.\n"
+                        "If you did not expect this mail you can ignore it.\n")
+
+
+@app.route("/forgot", methods=["GET", "POST"])
+def forgot():
+    if not mail.enabled():
+        abort(404)
+    if request.method == "POST":
+        nick = clean_name(request.form.get("nickname", ""))
+        ip = "ip-forgot:" + (request.remote_addr or "?")
+        if limiter.take((ip, 3600, 10), ("forgot:" + nick.casefold(), 3600, 3)):
+            p = find_player(nick)
+            if p and p["email"]:
+                msg = pin_mail(p, make_pin_link(p["id"], 1, mail.PUBLIC_URL), "one hour")
+                # In the background, so the answer is as quick for unknown nicknames.
+                threading.Thread(target=mail.send, args=([msg],), daemon=True).start()
+        flash("If that nickname has an e-mail address, a link is on its way.")
+        return redirect(url_for("login"))
+    return render_template("forgot.html")
+
+
+@app.route("/set-pin/<token>", methods=["GET", "POST"])
+def set_pin(token):
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    p = db().execute("SELECT * FROM players WHERE token_hash=? AND token_expires>?",
+                     (digest, time.time())).fetchone()
+    if not p:
+        flash("That link has expired or was already used.")
+        return redirect(url_for("login"))
+    if request.method == "POST":
+        pin = request.form.get("pin", "")
+        problem = auth.pin_problem(pin) or ("The PINs don't match." if pin != request.form.get("pin2") else None)
+        if problem:
+            flash(problem)
+        else:
+            key = set_player_pin(p["id"], pin)
+            limiter.clear("pin:" + p["name"].casefold())
+            log_in_player(p["id"], key)
+            flash("PIN saved. You are logged in.")
+            return redirect(url_for("index"))
+    return render_template("set_pin.html", p=p)
+
+
+@app.route("/me", methods=["GET", "POST"])
+def me():
+    if g.player is None:
+        return redirect(url_for("admin"))
+    p = g.player
+    if request.method == "POST":
+        f = request.form
+        # Both changes need the current PIN, and guessing it is limited like a login.
+        who = "pin:" + p["name"].casefold()
+        if not limiter.take((who, 900, 5), (who, auth.DAY, 20)):
+            flash("Too many tries. Wait a while.")
+        elif not auth.check_pin(p["pin_hash"], f.get("current", "")):
+            flash("Your current PIN is wrong.")
+        else:
+            limiter.clear(who)
+            email, pin = f.get("email", "").strip(), f.get("pin", "")
+            if email and not mail.valid_address(email):
+                flash("Check the e-mail address.")
+            elif pin and (auth.pin_problem(pin) or pin != f.get("pin2")):
+                flash(auth.pin_problem(pin) or "The new PINs don't match.")
+            else:
+                with db():
+                    # A changed address voids links sent to the old one.
+                    db().execute("UPDATE players SET email=?, token_hash='' WHERE id=?", (email, p["id"]))
+                if pin:
+                    log_in_player(p["id"], set_player_pin(p["id"], pin))
+                flash("Saved.")
+        return redirect(url_for("me"))
+    return render_template("me.html", p=p)
+
+
+# ---------- admin ----------
+@app.route("/admin", methods=["GET", "POST"])
+def admin():
+    if not g.admin:
+        return redirect(url_for("admin_login"))
+    link = None
+    if request.method == "POST":
+        link = admin_action(request.form)
+        if link is None:
+            return redirect(url_for("admin"))
+    used = {r[0] for r in db().execute("SELECT p1 FROM matches UNION SELECT p2 FROM matches")}
+    rows = db().execute("SELECT * FROM players ORDER BY name COLLATE NOCASE").fetchall()
+    return render_template("admin.html", players=rows, used=used, link=link)
+
+
+def admin_action(f):
+    """Carry out one admin form. Returns (name, url) when a PIN link should be shown."""
+    action = f.get("action")
+    if action == "testmail":
+        to = f.get("email", "").strip()
+        if mail.enabled() and mail.valid_address(to):
+            failed = mail.send([mail.message(to, "Tennis: test mail", "Mail from the tennis tracker works.\n")])
+            flash("Could not send. See: podman logs tennis" if failed else "Test mail sent.")
+        else:
+            flash("Check the address and the mail settings.")
+        return None
+    pid = int(f["id"]) if f.get("id", "").isdigit() else None
+    p = db().execute("SELECT * FROM players WHERE id=?", (pid,)).fetchone()
+    if action in ("add", "save"):
+        name, email = clean_name(f.get("name", "")), f.get("email", "").strip()
+        clash = find_player(name)
+        if not name:
+            flash("Type a nickname.")
+        elif clash and clash["id"] != pid:
+            flash("That nickname already exists.")
+        elif email and not mail.valid_address(email):
+            flash("Check the e-mail address.")
+        else:
+            with db():
+                if action == "add":
+                    db().execute("INSERT INTO players(name,email) VALUES (?,?)", (name, email))
+                elif p:
+                    db().execute("UPDATE players SET name=?, email=?,"
+                                 " token_hash=CASE WHEN email=? THEN token_hash ELSE '' END WHERE id=?",
+                                 (name, email, email, pid))
+            flash("Saved.")
+    elif not p:
+        flash("No such player.")
+    elif action == "pin":
+        pin = f.get("pin", "")
+        problem = auth.pin_problem(pin)
+        if problem:
+            flash(problem)
+        else:
+            set_player_pin(pid, pin)
+            limiter.clear("pin:" + p["name"].casefold())
+            flash(f"PIN set for {p['name']}.")
+    elif action == "link":
+        return p["name"], make_pin_link(pid, 7 * 24, mail.PUBLIC_URL or request.url_root.rstrip("/"))
+    elif action == "mail":
+        if not (mail.enabled() and p["email"]):
+            flash("Mail is not set up, or the player has no address.")
+        elif mail.send([pin_mail(p, make_pin_link(pid, 7 * 24, mail.PUBLIC_URL), "7 days")]):
+            flash("Could not send. See: podman logs tennis")
+        else:
+            flash(f"PIN link mailed to {p['name']}.")
+    elif action == "block":
+        with db():
+            db().execute("UPDATE players SET pin_hash='', session_key='', token_hash='' WHERE id=?", (pid,))
+        flash(f"{p['name']} can no longer log in.")
+    elif action == "delete":
+        try:
+            with db():
+                db().execute("DELETE FROM players WHERE id=?", (pid,))
+            flash("Player removed.")
+        except sqlite3.IntegrityError:
+            flash("That player has matches, so it can't be removed.")
+    return None
 
 
 # ---------- data helpers ----------
@@ -219,23 +451,17 @@ def finished():
     return [m for m in all_matches("ASC") if m["winner"] is not None]
 
 
-def get_match(mid):
+def get_match(mid, edit=False):
     r = db().execute("SELECT * FROM matches WHERE id=?", (mid,)).fetchone()
     if not r:
         abort(404)
+    if edit and not can_edit(r):
+        abort(403)
     return load(r, players())
 
 
 def clean_name(s):
     return " ".join(s.split())[:30]
-
-
-def player_id(name):
-    """Find by name ignoring case (also å/ä/ö), else create."""
-    for pid, existing in players().items():
-        if existing.casefold() == name.casefold():
-            return pid
-    return db().execute("INSERT INTO players(name) VALUES (?)", (name,)).lastrowid
 
 
 # ---------- matches ----------
@@ -290,17 +516,14 @@ def new_match():
     if request.method == "POST":
         f = request.form
         try:
-            names = []
-            for n in (1, 2):
-                name = clean_name(f.get(f"new{n}", ""))
-                if not name:
-                    pid = f.get(f"p{n}", "")
-                    name = players().get(int(pid)) if pid.isdigit() else None
-                if not name:
-                    raise ValueError(f"Choose or type player {n}.")
-                names.append(name)
-            if names[0].casefold() == names[1].casefold():
+            known = players()
+            p1, p2 = (int(f[k]) if f.get(k, "").isdigit() and int(f[k]) in known else None for k in ("p1", "p2"))
+            if p1 is None or p2 is None:
+                raise ValueError("Choose both players.")
+            if p1 == p2:
                 raise ValueError("Pick two different players.")
+            if not can_edit({"p1": p1, "p2": p2}):
+                raise ValueError("You can only add matches that you play in yourself.")
             fmt = read_format(f)
             played, clock, place, note = read_when(f)
             action = f.get("action")
@@ -311,7 +534,6 @@ def new_match():
             flash(str(e))
         else:
             with db():
-                p1, p2 = (player_id(n) for n in names)
                 mid = db().execute(
                     "INSERT INTO matches(p1,p2,played,time,place,note,best_of,games,noad,mtb,first_server,"
                     "sets,winner,live,planned) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -319,7 +541,9 @@ def new_match():
                      int(f.get("server") == "1"), json.dumps(sets), winner,
                      int(action == "live"), int(action == "plan"))).lastrowid
             return redirect(url_for("match", mid=mid))
-    return render_template("new.html", players=players(), today=dt.date.today().isoformat(), f=request.form)
+    defaults = {"p1": str(g.player["id"])} if g.player else {}
+    return render_template("new.html", players=players(), today=dt.date.today().isoformat(),
+                           f=request.form if request.method == "POST" else defaults)
 
 
 @app.route("/match/<int:mid>")
@@ -327,13 +551,15 @@ def match(mid):
     m = get_match(mid)
     state = scoring.replay(m["events"], fmt_of(m), m["first_server"]) if m["live"] else None
     links = db().execute("SELECT * FROM links WHERE match_id=? ORDER BY id", (mid,)).fetchall()
-    return render_template("match.html", m=m, st=state, links=links, max_links=MAX_LINKS)
+    invites = {r["player_id"]: r["answer"] for r in
+               db().execute("SELECT player_id, answer FROM invites WHERE match_id=?", (mid,))}
+    return render_template("match.html", m=m, st=state, links=links, max_links=MAX_LINKS, invites=invites)
 
 
 @app.post("/match/<int:mid>/start")
 def start_match(mid):
     """Turn a planned game into a live one."""
-    get_match(mid)
+    get_match(mid, edit=True)
     with db():
         db().execute("UPDATE matches SET planned=0, live=1, played=?, first_server=? WHERE id=? AND planned=1",
                      (dt.date.today().isoformat(), int(request.form.get("server") == "1"), mid))
@@ -342,7 +568,7 @@ def start_match(mid):
 
 @app.route("/match/<int:mid>/plan", methods=["GET", "POST"])
 def plan_match(mid):
-    m = get_match(mid)
+    m = get_match(mid, edit=True)
     if not m["planned"]:
         return redirect(url_for("match", mid=mid))
     if request.method == "POST":
@@ -357,6 +583,8 @@ def plan_match(mid):
                              " mtb=? WHERE id=? AND planned=1",
                              (played, clock, place, note, fmt["best_of"], fmt["games"], fmt["noad"],
                               fmt["mtb"], mid))
+            if (played, clock, place) != (m["played"], m["time"], m["place"]):
+                notify_change(mid)
             return redirect(url_for("match", mid=mid))
     values = request.form
     if request.method == "GET":
@@ -367,7 +595,7 @@ def plan_match(mid):
 
 @app.post("/match/<int:mid>/links")
 def links(mid):
-    get_match(mid)
+    get_match(mid, edit=True)
     f = request.form
     with db():
         db().execute("BEGIN IMMEDIATE")
@@ -395,7 +623,7 @@ def links(mid):
 def score(mid):
     with db():
         db().execute("BEGIN IMMEDIATE")
-        m = get_match(mid)
+        m = get_match(mid, edit=True)
         if not m["live"]:
             abort(400)
         ev = request.form.get("ev", "")
@@ -418,7 +646,7 @@ def score(mid):
 @app.route("/match/<int:mid>/edit", methods=["GET", "POST"])
 def edit_match(mid):
     """Type in or correct the final result."""
-    m = get_match(mid)
+    m = get_match(mid, edit=True)
     if request.method == "POST":
         try:
             sets, winner = scoring.validate_result(read_rows(request.form), fmt_of(m))
@@ -443,42 +671,126 @@ def edit_match(mid):
 
 @app.post("/match/<int:mid>/delete")
 def delete_match(mid):
-    if request.form.get("sure"):
+    m = get_match(mid, edit=True)
+    if not request.form.get("sure"):
+        flash("Tick the box to confirm.")
+        return redirect(url_for("plan_match" if m["planned"] else "edit_match", mid=mid))
+    messages = []
+    if m["planned"] and mail.enabled():
+        messages = [invite_mail(m, i, "cancelled") for i in invitees(mid)]
+    with db():
+        db().execute("DELETE FROM matches WHERE id=?", (mid,))
+    flash("Match deleted.")
+    if messages:
+        report(mail.send(messages), len(messages), "Cancellation")
+    return redirect(url_for("index"))
+
+
+# ---------- invitations ----------
+def invitees(mid):
+    return db().execute("SELECT i.*, p.name, p.email FROM invites i JOIN players p ON p.id=i.player_id"
+                        " WHERE i.match_id=? AND p.email<>''", (mid,)).fetchall()
+
+
+def rsvp_token(invite):
+    return f"{invite['id']}-{sign('rsvp:%d:%s' % (invite['id'], invite['nonce']))[:40]}"
+
+
+def invite_mail(m, invite, kind):
+    """kind: invited, changed or cancelled."""
+    title = f"Tennis: {m['names'][0]} - {m['names'][1]}"
+    when = f"{m['played']} {m['time']}".strip()
+    cancelled = kind == "cancelled"
+    lines = [f"Hi {invite['name']},", "",
+             {"invited": "You are invited to a game of tennis.", "changed": "The planned game has changed.",
+              "cancelled": "The planned game is cancelled."}[kind], "",
+             f"{m['names'][0]} - {m['names'][1]}", f"When:  {when}"]
+    if m["place"]:
+        lines.append(f"Where: {m['place']}")
+    if m["note"]:
+        lines.append(f"Note:  {m['note']}")
+    if not cancelled and invite["answer"] != "yes":
+        lines += ["", "Accept or decline:", f"{mail.PUBLIC_URL}/rsvp/{rsvp_token(invite)}"]
+    host = urlsplit(mail.PUBLIC_URL).hostname
+    ics = mail.calendar(f"{m['uid']}@{host}", m["sequence"] + int(cancelled), m["played"], m["time"], title, m["place"],
+                        m["note"], cancel=cancelled)
+    subject = {"invited": "Invitation", "changed": "Changed", "cancelled": "Cancelled"}[kind]
+    return mail.message(invite["email"], f"{subject}: {title[8:]}, {when}", "\n".join(lines) + "\n",
+                        ics=ics, cancel=cancelled)
+
+
+def report(failed, total, what):
+    if failed:
+        flash(f"{what}: {len(failed)} of {total} mails could not be sent. See: podman logs tennis")
+    else:
+        flash(f"{what} mailed.")
+
+
+def notify_change(mid):
+    """After a move: ask the others again and send everyone the new details."""
+    if not (mail.enabled() and invitees(mid)):
+        return
+    sender = g.player["id"] if g.player else None
+    with db():
+        db().execute("UPDATE matches SET sequence=sequence+1 WHERE id=?", (mid,))
+        db().execute("UPDATE invites SET answer=CASE WHEN player_id=? THEN 'yes' ELSE '' END WHERE match_id=?",
+                     (sender, mid))
+    m = get_match(mid)
+    rows = invitees(mid)
+    report(mail.send([invite_mail(m, i, "changed") for i in rows]), len(rows), "The change")
+
+
+@app.post("/match/<int:mid>/invite")
+def invite(mid):
+    m = get_match(mid, edit=True)
+    back = redirect(url_for("match", mid=mid))
+    if not (m["planned"] and mail.enabled()):
+        abort(400)
+    with_mail = [r for r in db().execute("SELECT * FROM players WHERE id IN (?,?) AND email<>''",
+                                         (m["p1"], m["p2"]))]
+    sender = g.player["id"] if g.player else None
+    if not any(r["id"] != sender for r in with_mail):
+        flash("There is nobody to invite: the player has no e-mail address.")
+        return back
+    if not limiter.take((f"invite:{mid}", 120, 1), (f"invite:{mid}", auth.DAY, 5)):
+        flash("An invitation was just sent. Wait a little before sending again.")
+        return back
+    with db():
+        if not m["uid"]:
+            db().execute("UPDATE matches SET uid=? WHERE id=?", ("tennis-" + secrets.token_hex(12), mid))
+        for r in with_mail:
+            db().execute("INSERT OR IGNORE INTO invites(match_id,player_id,nonce,sent) VALUES (?,?,?,?)",
+                         (mid, r["id"], secrets.token_hex(8), time.time()))
+        # The one who sends it is coming.
+        db().execute("UPDATE invites SET answer='yes' WHERE match_id=? AND player_id=?", (mid, sender))
+    m = get_match(mid)
+    rows = invitees(mid)
+    failed = mail.send([invite_mail(m, i, "invited") for i in rows])
+    if failed:
+        limiter.clear(f"invite:{mid}")
+    report(failed, len(rows), "Invitation")
+    return back
+
+
+@app.route("/rsvp/<token>", methods=["GET", "POST"])
+def rsvp(token):
+    """Answer from the mail, no login needed. Answering takes a button press, because
+    mail scanners open links on their own."""
+    number = token.split("-")[0]
+    row = None
+    if number.isdigit() and len(number) < 10:
+        row = db().execute("SELECT * FROM invites WHERE id=?", (int(number),)).fetchone()
+    if not row or not hmac.compare_digest(token.encode(), rsvp_token(row).encode()):
+        abort(404)
+    m = get_match(row["match_id"])
+    if request.method == "POST" and m["planned"] and request.form.get("answer") in ("yes", "no"):
         with db():
-            db().execute("DELETE FROM matches WHERE id=?", (mid,))
-        flash("Match deleted.")
-        return redirect(url_for("index"))
-    flash("Tick the box to confirm.")
-    return redirect(url_for("edit_match", mid=mid))
+            db().execute("UPDATE invites SET answer=? WHERE id=?", (request.form["answer"], row["id"]))
+        return redirect(url_for("rsvp", token=token))
+    return render_template("rsvp.html", m=m, who=players()[row["player_id"]], answer=row["answer"])
 
 
 # ---------- players & stats ----------
-@app.route("/players", methods=["GET", "POST"])
-def players_page():
-    if request.method == "POST":
-        f = request.form
-        name = clean_name(f.get("name", ""))
-        pid = int(f["id"]) if f.get("id", "").isdigit() else None
-        with db():
-            clash = any(n.casefold() == name.casefold() and i != pid for i, n in players().items())
-            if f.get("action") == "delete":
-                try:
-                    db().execute("DELETE FROM players WHERE id=?", (pid,))
-                except sqlite3.IntegrityError:
-                    flash("That player has matches, so it can't be removed.")
-            elif not name:
-                flash("Type a name.")
-            elif clash:
-                flash("That name already exists.")
-            elif pid:
-                db().execute("UPDATE players SET name=? WHERE id=?", (name, pid))
-            else:
-                player_id(name)
-        return redirect(url_for("players_page"))
-    used = {r[0] for r in db().execute("SELECT p1 FROM matches UNION SELECT p2 FROM matches")}
-    return render_template("players.html", players=players(), used=used)
-
-
 @app.route("/stats")
 def stats_page():
     names, ms = players(), finished()

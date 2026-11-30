@@ -1,8 +1,14 @@
-import os, re, sys, tempfile, unittest
+import os, re, sqlite3, sys, tempfile, unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
-os.environ.update(DATA_DIR=tempfile.mkdtemp(), PIN="123456", COOKIE_SECURE="0")
+os.environ.update(DATA_DIR=tempfile.mkdtemp(), ADMIN_PASSWORD="correct-horse-battery", COOKIE_SECURE="0",
+                  PUBLIC_URL="https://tennis.test", SMTP_HOST="smtp.test", MAIL_FROM="Tennis <t@tennis.test>",
+                  TZ="Europe/Stockholm")
+os.environ.pop("PIN", None)
 import app as web
+import auth
+import mail
 import scoring
 
 F = {"best_of": 3, "games": 6, "noad": 0, "mtb": 0}
@@ -47,107 +53,218 @@ class Scoring(unittest.TestCase):
                 scoring.validate_result(bad, F)
 
 
+def q(sql, *args):
+    con = sqlite3.connect(web.DB)
+    with con:
+        rows = con.execute(sql, args).fetchall()
+    con.close()
+    return rows
+
+
 class Web(unittest.TestCase):
     def setUp(self):
-        web.FAILS.clear()
-        self.c = web.app.test_client()
+        web.limiter.clear()
+        q("delete from matches")
+        q("delete from players")
+        self.sent = []
+        patcher = mock.patch.object(mail, "send", lambda msgs: self.sent.extend(msgs) or [])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.admin = web.app.test_client()
+        self.post(self.admin, "/admin/login", password="correct-horse-battery")
+        for name, email in (("Åke", "ake@x.se"), ("Bo", "bo@x.se"), ("Cia", "")):
+            self.post(self.admin, "/admin", action="add", name=name, email=email)
+        self.ids = {n: i for i, n in q("select id, name from players")}
+        for name in self.ids:
+            self.post(self.admin, "/admin", action="pin", id=str(self.ids[name]), pin="482913")
 
-    def post(self, path, /, **data):
-        with self.c.session_transaction() as s:
+    def post(self, client, path, /, **data):
+        with client.session_transaction() as s:
             s.setdefault("csrf", "t")
             data["csrf"] = s["csrf"]
-        return self.c.post(path, data=data, follow_redirects=True)
+        return client.post(path, data=data, follow_redirects=True)
 
-    def new(self, a, b, **extra):
-        return self.post("/new", new1=a, new2=b, played="2026-11-30", best_of="3", games="6", **extra)
+    def login(self, nick, pin="482913"):
+        c = web.app.test_client()
+        self.post(c, "/login", nickname=nick, pin=pin)
+        return c
 
-    def test_auth_and_throttle(self):
-        for url in ("/", "/stats", "/players", "/rules", "/new", "/match/1"):
-            self.assertIn("/login", self.c.get(url).location)
-        self.assertEqual(self.c.post("/login", data={"pin": "123456"}).status_code, 302)  # no csrf
-        self.assertIn("/login", self.c.get("/").location)
+    def new(self, client, a, b, **extra):
+        data = dict(p1=str(self.ids[a]), p2=str(self.ids[b]), played="2026-12-05", best_of="3", games="6")
+        r = self.post(client, "/new", **{**data, **extra})
+        found = re.search(r"/match/(\d+)", r.request.path)
+        return r, found and int(found.group(1))
+
+    def logged_in(self, c):
+        return c.get("/").status_code == 200
+
+    def test_login_rules(self):
+        anon = web.app.test_client()
+        for url in ("/", "/stats", "/me", "/rules", "/new", "/match/1"):
+            self.assertIn("/login", anon.get(url).location, url)
+        for client in (anon, self.login("Bo")):
+            self.assertTrue(client.get("/admin").location.endswith("/admin/login"))
+        self.post(anon, "/admin", action="add", name="Mallory")
+        self.post(self.login("Bo"), "/admin", action="pin", id=str(self.ids["Cia"]), pin="907214")
+        self.assertNotIn("Mallory", str(q("select name from players")))
+        self.assertTrue(self.logged_in(self.login("Cia")))
+        self.assertTrue(self.logged_in(self.login("  åKE ")))
+        self.assertFalse(self.logged_in(self.login("Åke", "111222")))
+        self.assertFalse(self.logged_in(self.login("nobody")))
         for _ in range(5):
-            self.post("/login", pin="000000")
-        self.assertEqual(self.post("/login", pin="123456").status_code, 429)
+            self.login("Bo", "000001")
+        self.assertFalse(self.logged_in(self.login("Bo")))          # locked
+        self.assertTrue(self.logged_in(self.login("Cia")))          # others are not
+        page = anon.get("/login").text
+        for part in ('inputmode="numeric"', 'pattern="[0-9]{6}"', 'maxlength="6"'):
+            self.assertIn(part, page)
 
-    def test_flow(self):
-        self.post("/login", pin="123456")
-        r = self.new("Åke", "Bo", action="result", s1a="6", s1b="4", s2a="7", s2b="6", s2t="3")
-        self.assertIn("Åke wins", r.text)
-        self.assertIn("6-4 7-6(3)", self.c.get("/").text)
-        self.new("åke", "Cia", action="result", s1a="2", s1b="6", s2a="1", s2b="6")
-        self.assertEqual(sorted(web.sqlite3.connect(web.DB).execute("select name from players").fetchall()),
-                         sorted([("Åke",), ("Bo",), ("Cia",)]))
-        r = self.new("Bo", "Cia", action="live")
-        mid = re.search(r"/match/(\d+)/score", r.text).group(1)
-        self.post(f"/match/{mid}/score", n="0", ev="a")
-        r = self.post(f"/match/{mid}/score", n="0", ev="a")      # stale tap
+    def test_pin_rules(self):
+        for bad in ("12345", "1234567", "abcdef", "000000", "123456", "654321", "١٢٣٤٥٦"):
+            self.assertTrue(auth.pin_problem(bad), bad)
+        self.assertIsNone(auth.pin_problem("482913"))
+        self.assertNotIn("482913", str(q("select * from players")))
+
+    def test_admin_throttle(self):
+        c = web.app.test_client()
+        for _ in range(5):
+            self.post(c, "/admin/login", password="wrong")
+        self.assertEqual(self.post(c, "/admin/login", password="correct-horse-battery").status_code, 429)
+
+    def test_only_players_and_admin_change_a_match(self):
+        ake, cia = self.login("Åke"), self.login("Cia")
+        r, mid = self.new(ake, "Åke", "Bo", action="live")
+        self.assertIn('name="ev"', r.text)
+        page = cia.get(f"/match/{mid}").text
+        for hidden in ('name="ev"', "Add a link", "/edit"):
+            self.assertNotIn(hidden, page)
+        for path in ("score", "links", "edit", "delete", "start", "plan", "invite"):
+            self.assertEqual(self.post(cia, f"/match/{mid}/{path}", n="0", ev="a", sure="1").status_code, 403, path)
+        self.assertEqual(cia.get(f"/match/{mid}/edit").status_code, 403)
+        r, other = self.new(cia, "Åke", "Bo", action="live")
+        self.assertIn("play in yourself", r.text)
+        for client in (self.login("Bo"), self.admin):
+            self.assertEqual(self.post(client, f"/match/{mid}/score", n=str(len(q(
+                "select events from matches where id=?", mid)[0][0])), ev="a").status_code, 200)
+        self.assertEqual(q("select events from matches where id=?", mid), [("aa",)])
+        r = self.post(ake, f"/match/{mid}/score", n="0", ev="a")
         self.assertIn("already changed", r.text)
-        for n in range(1, 4):
-            self.post(f"/match/{mid}/score", n=str(n), ev="a")
-        self.assertEqual(web.sqlite3.connect(web.DB).execute(
-            "select events from matches where id=?", (mid,)).fetchone()[0], "aaaa")
-        self.assertEqual(self.c.get("/stats").status_code, 200)
-        ids = dict((n, i) for i, n in web.sqlite3.connect(web.DB).execute("select id,name from players"))
-        r = self.c.get(f"/stats?a={ids['Åke']}&b={ids['Bo']}")
-        self.assertIn("Matches won", r.text)
-        for url in ("/", "/players", "/rules", "/new", f"/match/{mid}", f"/match/{mid}/edit"):
-            self.assertEqual(self.c.get(url).status_code, 200, url)
-        self.assertIn("two different", self.new("Bo", "bo", action="live").text)
-        self.assertIn("can&#39;t be removed", self.post("/players", id=str(ids["Bo"]), action="delete", name="Bo").text)
 
-    def test_planned_game_and_links(self):
-        self.post("/login", pin="123456")
-        r = self.new("Dan", "Eva", action="plan", time="18:30", place="Hall 2")
-        self.assertIn("Planned game", r.text)
-        mid = re.search(r"/match/(\d+)/start", r.text).group(1)
-        self.assertIn("18:30 · Hall 2", self.c.get("/").text)
-        self.assertEqual(self.c.get(f"/match/{mid}/plan").status_code, 200)
-        r = self.post(f"/match/{mid}/plan", played="2027-01-05", time="", place="Hall 3", best_of="1", games="4")
-        self.assertIn("Hall 3", r.text)
-        self.assertEqual(self.post(f"/match/{mid}/score", n="0", ev="a").status_code, 400)
-        r = self.post(f"/match/{mid}/start", server="1")
-        self.assertIn("Eva serves", r.text)
-
+    def test_results_stats_and_links(self):
+        ake = self.login("Åke")
+        r, mid = self.new(ake, "Åke", "Bo", action="result", s1a="6", s1b="4", s2a="7", s2b="6", s2t="3")
+        self.assertIn("Åke wins", r.text)
+        self.assertIn("6-4 7-6(3)", ake.get("/").text)
+        self.assertIn("Matches won", ake.get(f"/stats?a={self.ids['Åke']}&b={self.ids['Bo']}").text)
         url = f"/match/{mid}/links"
         for bad in ("javascript:alert(1)", "data:text/html,x", "youtube.com/x", "http://[", ""):
-            self.assertIn("Paste a full link", self.post(url, url=bad).text, bad)
-        r = self.post(url, url="https://example.com/v?a=1", label="Set <1>")
+            self.assertIn("Paste a full link", self.post(ake, url, url=bad).text, bad)
+        r = self.post(ake, url, url="https://example.com/v", label="Set <1>")
         self.assertIn("Set &lt;1&gt;", r.text)
         link = re.search(r'name="remove" value="(\d+)"', r.text).group(1)
-        self.assertIn("No recording links", self.post(url, remove=link).text)
-        self.post(url, url="https://example.com/2")
-        self.post(f"/match/{mid}/delete", sure="1")
-        self.assertEqual(web.sqlite3.connect(web.DB).execute(
-            "select count(*) from links where match_id=?", (mid,)).fetchone()[0], 0)
+        self.assertIn("No recording links", self.post(ake, url, remove=link).text)
+        self.assertIn("can&#39;t be removed", self.post(self.admin, "/admin", action="delete", id=str(self.ids["Bo"])).text)
+        for page in ("/", "/stats", "/rules", "/new", "/me", f"/match/{mid}", f"/match/{mid}/edit"):
+            self.assertIn(ake.get(page).status_code, (200,), page)
+        self.assertEqual(self.admin.get("/admin").status_code, 200)
 
-    def test_planned_result(self):
-        self.post("/login", pin="123456")
-        r = self.new("Fia", "Gus", action="plan")
-        mid = re.search(r"/match/(\d+)/start", r.text).group(1)
-        r = self.post(f"/match/{mid}/edit", played="2026-11-30", s1a="6", s1b="0", s2a="6", s2b="1")
-        self.assertIn("Fia wins", r.text)
-        self.assertNotIn("Planned game", r.text)
+    def test_pin_link_is_single_use(self):
+        bo_old = self.login("Bo")
+        r = self.post(self.admin, "/admin", action="link", id=str(self.ids["Bo"]))
+        path = re.search(r"https://tennis\.test(/set-pin/[\w-]+)", r.text).group(1)
+        c = web.app.test_client()
+        self.assertIn("too easy", self.post(c, path, pin="111111", pin2="111111").text)
+        self.post(c, path, pin="907214", pin2="907214")
+        self.assertTrue(self.logged_in(c))
+        self.assertFalse(self.logged_in(bo_old))                    # old sessions end
+        self.assertIn("expired", self.post(web.app.test_client(), path, pin="550138", pin2="550138").text)
+        self.assertTrue(self.logged_in(self.login("Bo", "907214")))
+        self.post(self.admin, "/admin", action="block", id=str(self.ids["Bo"]))
+        self.assertFalse(self.logged_in(c))
+
+    def test_forgot_and_expiry(self):
+        anon = web.app.test_client()
+        with mock.patch.object(web.threading, "Thread") as thread:
+            a = self.post(anon, "/forgot", nickname="Bo").text
+            b = self.post(anon, "/forgot", nickname="nobody").text
+        self.assertEqual(thread.call_count, 1)
+        self.assertEqual("on its way" in a, "on its way" in b)
+        msg = thread.call_args.kwargs["args"][0][0]
+        path = re.search(r"https://tennis\.test(/set-pin/[\w-]+)", msg.get_content()).group(1)
+        q("update players set token_expires=1")
+        self.assertIn("expired", anon.get(path, follow_redirects=True).text)
+
+    def test_own_pin_change(self):
+        c = self.login("Bo")
+        self.assertIn("current PIN is wrong", self.post(c, "/me", current="000001", pin="907214", pin2="907214").text)
+        self.post(c, "/me", current="482913", pin="907214", pin2="907214", email="new@x.se")
+        self.assertTrue(self.logged_in(c))
+        self.assertTrue(self.logged_in(self.login("Bo", "907214")))
+        self.assertEqual(q("select email from players where name='Bo'"), [("new@x.se",)])
+
+    def test_invitation_answer_move_cancel(self):
+        ake = self.login("Åke")
+        _, mid = self.new(ake, "Åke", "Bo", action="plan", time="18:00", place="Hall 2; court, 1")
+        self.assertIn("Invitation mailed", self.post(ake, f"/match/{mid}/invite").text)
+        mails = {m["To"]: m for m in self.sent}
+        self.assertEqual(set(mails), {"ake@x.se", "bo@x.se"})
+        body = mails["bo@x.se"].get_body(("plain",)).get_content()
+        path = re.search(r"https://tennis\.test(/rsvp/[\w-]+)", body).group(1)
+        self.assertNotIn("/rsvp/", mails["ake@x.se"].get_body(("plain",)).get_content())
+        ics = next(mails["bo@x.se"].iter_attachments()).get_content()
+        ics = ics.decode() if isinstance(ics, bytes) else ics
+        self.assertIn("DTSTART:20261205T170000Z", ics)              # 18:00 in Stockholm
+        self.assertIn("LOCATION:Hall 2\\; court\\, 1", ics)
+
+        bo = web.app.test_client()                                  # no login
+        self.assertIn("are you in", bo.get(path).text)
+        self.assertEqual(q("select answer from invites where player_id=?", self.ids["Bo"]), [("",)])
+        self.assertIn("Your answer: coming", self.post(bo, path, answer="yes").text)
+        self.assertIn("Bo: <b>coming</b>", ake.get(f"/match/{mid}").text)
+        self.assertEqual(bo.get(path[:-1] + ("0" if path[-1] != "0" else "1")).status_code, 404)
+        self.assertIn("just sent", self.post(ake, f"/match/{mid}/invite").text)
+
+        self.sent.clear()
+        self.post(ake, f"/match/{mid}/plan", played="2026-12-06", time="", best_of="3", games="6")
+        self.assertEqual({str(m["Subject"]).split(":")[0] for m in self.sent}, {"Changed"})
+        self.assertEqual(q("select answer from invites where player_id=?", self.ids["Bo"]), [("",)])
+
+        self.sent.clear()
+        self.post(ake, f"/match/{mid}/delete", sure="1")
+        self.assertEqual(len(self.sent), 2)
+        self.assertIn("METHOD:CANCEL", self.sent[0].as_string() + str(next(self.sent[0].iter_attachments()).get_content()))
+        self.assertEqual(q("select count(*) from invites"), [(0,)])
+
+    def test_planned_start(self):
+        ake = self.login("Åke")
+        _, mid = self.new(ake, "Åke", "Cia", action="plan")
+        self.assertIn("nobody to invite", self.post(ake, f"/match/{mid}/invite").text)
+        self.assertEqual(self.post(ake, f"/match/{mid}/score", n="0", ev="a").status_code, 400)
+        self.assertIn("Cia serves", self.post(ake, f"/match/{mid}/start", server="1").text)
 
     def test_app_files_without_login(self):
         for url in ("/manifest.webmanifest", "/sw.js", "/static/offline.html", "/static/icon-512.png"):
-            r = self.c.get(url)
+            r = web.app.test_client().get(url)
             self.assertEqual(r.status_code, 200, url)
             r.close()
 
+
+class Upgrade(unittest.TestCase):
     def test_upgrade_from_first_version(self):
         path = os.path.join(tempfile.mkdtemp(), "old.db")
-        con = web.sqlite3.connect(path)
-        con.executescript(web.SCHEMA)       # matches table as in the first version
-        con.execute("DROP TABLE links")
+        con = sqlite3.connect(path)
+        con.executescript(web.SCHEMA)       # base tables as in the first version
+        con.executescript("DROP TABLE links; DROP TABLE invites;")
         con.execute("insert into players(name) values ('x'), ('y')")
         con.execute("insert into matches(p1,p2,played,best_of,games,noad,mtb,live) values (1,2,'2026-11-30',3,6,0,0,1)")
         con.commit()
         con.close()
         web.init_db(path)
         web.init_db(path)                   # safe to run again
-        row = web.sqlite3.connect(path).execute("select planned, time, place from matches").fetchone()
-        self.assertEqual(row, (0, "", ""))
+        con = sqlite3.connect(path)
+        self.assertEqual(con.execute("select planned, time, uid, sequence from matches").fetchone(), (0, "", "", 0))
+        self.assertEqual(con.execute("select email, pin_hash from players").fetchone(), ("", ""))
+        con.close()
 
 
 if __name__ == "__main__":

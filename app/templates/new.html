@@ -4,17 +4,16 @@
 <h1>New match</h1>
 <form method="post">
   <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-  {% for n in (1, 2) %}
-  <fieldset><legend>Player {{ n }}</legend>
-    {% if players %}
-    <select name="p{{ n }}" aria-label="Player {{ n }}">
+  {% if players|length < 2 %}<p class="note">The admin needs to add at least two players first.</p>{% endif %}
+  <fieldset><legend>Players</legend>
+    {% for n in (1, 2) %}
+    <label>Player {{ n }} <select name="p{{ n }}" required>
       <option value="">Choose…</option>
       {% for id, name in players.items() %}<option value="{{ id }}" {{ 'selected' if f.get('p%d' % n) == id|string }}>{{ name }}</option>{% endfor %}
-    </select>
-    {% endif %}
-    <input name="new{{ n }}" value="{{ f.get('new%d' % n, '') }}" maxlength="30" placeholder="{{ '…or a new name' if players else 'Name' }}" aria-label="New name for player {{ n }}">
+    </select></label>
+    {% endfor %}
+    {% if not g.admin %}<p class="muted">You need to be one of the two.</p>{% endif %}
   </fieldset>
-  {% endfor %}
   <fieldset><legend>When and where</legend>
     {{ whenfields(f, today) }}
   </fieldset>

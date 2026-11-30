@@ -1,9 +1,12 @@
 # TennisTracker
 
-A small self-hosted tennis score tracker for a group of friends, behind one shared PIN.
+A small self-hosted tennis score tracker for a group of friends.
 Flask + SQLite in one container.
 
 * Any number of players (singles).
+* Personal login: nickname + 6-digit PIN. `/admin` (password) manages the players.
+* Only the two players in a match, and the admin, can change it.
+* Optional mail: PIN links, and game invitations with calendar file and accept/decline.
 * Live scoring, point by point or whole games, with undo. Or type in the result.
 * Planned games with date, time and place.
 * Links to recordings on each match.
@@ -34,10 +37,10 @@ mkdir -p /home/lyzio/podman-files/tennis && cd /home/lyzio/podman-files/tennis
 base=https://raw.githubusercontent.com/lyzio/TennisTracker/master
 for f in tennis-compose.yaml tennis.env.example tennis.caddy; do curl -fsSLO "$base/$f"; done
 
-# 3. PIN + start
+# 3. settings + start
 [ -f tennis.env ] || cp tennis.env.example tennis.env
 chmod 600 tennis.env
-nano tennis.env                       # PIN=......
+nano tennis.env                       # ADMIN_PASSWORD, and mail settings if wanted
 podman-compose -f tennis-compose.yaml pull
 podman-compose -f tennis-compose.yaml up -d
 curl -s 127.0.0.1:8103/health         # ok
@@ -60,11 +63,48 @@ podman-compose -f tennis-compose.yaml pull && podman-compose -f tennis-compose.y
 
 The database is upgraded automatically on start.
 
+## First use
+
+1. Open `https://<your site>/admin` (best on a computer) and log in with `ADMIN_PASSWORD`.
+2. Add the players (or add e-mail addresses to existing ones).
+3. For each: **Mail a PIN link**, **Show a PIN link** (send it yourself) or **Set PIN**.
+
+## Mail
+
+| Key | Example |
+|---|---|
+| `PUBLIC_URL` | `https://tennis.example.com` (used in mailed links) |
+| `SMTP_HOST` / `SMTP_PORT` | your relay, `587` (STARTTLS) or `465` (TLS) |
+| `SMTP_USER` / `SMTP_PASS` | relay login |
+| `MAIL_FROM` | `Tennis <tennis@example.com>` |
+
+Mail is on when `PUBLIC_URL`, `SMTP_HOST` and `MAIL_FROM` are set. Use one `KEY=value` per line, without quotes.
+Test it from `/admin`.
+
+Brevo example (any SMTP provider works the same way):
+
+```
+PUBLIC_URL=https://tennis.example.com
+SMTP_HOST=smtp-relay.brevo.com
+SMTP_PORT=587
+SMTP_USER=<SMTP login shown in Brevo>
+SMTP_PASS=<Brevo SMTP key>
+MAIL_FROM=Tennis <tennis@example.com>
+```
+
+## Upgrading from the shared PIN
+
+1. Back up the data folder.
+2. In `tennis.env`, replace `PIN=` with `ADMIN_PASSWORD=` (at least 10 characters).
+   Until you do, the old PIN works as the admin password.
+3. `pull`, then `up -d --force-recreate`.
+4. Do **First use** above. Matches and players are kept.
+
 ## Handy
 
-* New PIN: edit `tennis.env`, then `podman-compose -f tennis-compose.yaml up -d --force-recreate` (logs out all devices).
+* After editing `tennis.env`: `podman-compose -f tennis-compose.yaml up -d --force-recreate`.
 * Backup (needs the `sqlite3` package): `sqlite3 /opt/container-data/tennis/data/tennis.db ".backup tennis-backup.db"`
-* Login stays 90 days. 5 wrong PINs from one address (30 in total) block new logins for 15 minutes.
+* Player login stays 90 days, admin 12 hours. Wrong guesses are limited: 5 per 15 minutes and 20 per day per player.
 * Save as app: Android/Chrome shows a button; on iPhone use Share → Add to Home Screen.
 
 ## Development
@@ -72,5 +112,5 @@ The database is upgraded automatically on start.
 ```bash
 pip install -r requirements.txt
 python -m unittest discover tests
-cd app && DATA_DIR=/tmp/tennis PIN=123456 COOKIE_SECURE=0 gunicorn app:app
+cd app && DATA_DIR=/tmp/tennis ADMIN_PASSWORD=local-testing-only COOKIE_SECURE=0 gunicorn app:app
 ```

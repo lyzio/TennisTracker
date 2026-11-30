@@ -22,7 +22,7 @@ fieldset select+input{margin-top:8px}
 .card,details{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin:12px 0}
 summary{cursor:pointer;font-weight:700}
 .login{max-width:320px;margin:12vh auto;text-align:center}
-.login input{text-align:center;font-size:1.6rem;letter-spacing:.3em}
+.login input{text-align:center}
 .flash,.note{background:var(--card);border-left:5px solid var(--clay);padding:10px 12px;border-radius:6px}
 .note{border-color:var(--ball)}
 .matches{list-style:none;padding:0}
@@ -51,3 +51,7 @@ td.name{text-align:left;font-weight:600}
 .link-row{justify-content:space-between}
 .link-row a{overflow-wrap:anywhere;min-width:0}
 .install[hidden]{display:none}
+.login label{text-align:left}
+.login input.pin{font-size:1.5rem}
+input.pin{text-align:center;letter-spacing:.35em}
+summary small{font-weight:400;margin-left:6px}

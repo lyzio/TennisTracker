@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% from "_macros.html" import pinfield %}
+{% block body %}
+<h1>Admin</h1>
+{% if link %}
+<div class="card">
+  <p><b>PIN link for {{ link[0] }}</b>. Send it yourself. It works once, for 7 days, and is only shown now.</p>
+  <input value="{{ link[1] }}" readonly aria-label="PIN link">
+</div>
+{% endif %}
+
+<h2>Add a player</h2>
+<form method="post">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <label>Nickname <input name="name" maxlength="30" required></label>
+  <label>E-mail (optional) <input type="email" name="email" maxlength="120"></label>
+  <button class="primary" name="action" value="add">Add player</button>
+</form>
+
+<h2>Players</h2>
+{% for p in players %}
+<details>
+  <summary>{{ p.name }} <small>{{ 'can log in' if p.pin_hash else 'no login yet' }}</small></summary>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ p.id }}">
+    <label>Nickname <input name="name" value="{{ p.name }}" maxlength="30" required></label>
+    <label>E-mail <input type="email" name="email" value="{{ p.email }}" maxlength="120"></label>
+    <button name="action" value="save">Save</button>
+  </form>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ p.id }}">
+    {% if mail_enabled() and p.email %}<button class="primary" name="action" value="mail">Mail a PIN link</button>{% endif %}
+    <button name="action" value="link">Show a PIN link</button>
+  </form>
+  <form method="post" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ p.id }}">
+    {{ pinfield('pin', 'Or set a PIN for them') }}
+    <button name="action" value="pin">Set PIN</button>
+  </form>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ p.id }}">
+    {% if p.pin_hash %}<button class="danger" name="action" value="block">Remove login</button>{% endif %}
+    {% if p.id not in used %}<button class="danger" name="action" value="delete">Delete player</button>{% endif %}
+  </form>
+</details>
+{% else %}<p class="muted">No players yet.</p>{% endfor %}
+
+<h2>Mail</h2>
+{% if mail_enabled() %}
+<form method="post">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <label>Send a test mail to <input type="email" name="email" required></label>
+  <button name="action" value="testmail">Send test</button>
+</form>
+{% else %}<p class="muted">Not set up. Add PUBLIC_URL, SMTP_HOST and MAIL_FROM to tennis.env.</p>{% endif %}
+{% endblock %}

@@ -41,3 +41,8 @@
   {% endfor %}
 </table>
 {% endmacro %}
+
+{% macro pinfield(name, label, autocomplete='new-password', required=true) %}
+<label>{{ label }}
+  <input class="pin" type="password" name="{{ name }}" inputmode="numeric" pattern="[0-9]{6}" minlength="6" maxlength="6" autocomplete="{{ autocomplete }}" title="6 digits" {{ 'required' if required }}></label>
+{% endmacro %}

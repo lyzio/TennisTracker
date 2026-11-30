@@ -43,6 +43,19 @@ jobs:
             type=raw,value=latest,enable={{is_default_branch}}
             type=semver,pattern={{version}}
             type=sha
+      # Start the image once before publishing it.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Containerfile
+          platforms: linux/amd64
+          load: true
+          tags: smoke
+      - run: |
+          docker run -d --name smoke --tmpfs /data:mode=1777 -p 8000:8000 \
+            -e ADMIN_PASSWORD=only-for-this-check -e TZ=Europe/Stockholm smoke
+          curl -fsS --retry 15 --retry-delay 1 --retry-all-errors http://127.0.0.1:8000/health || { docker logs smoke; exit 1; }
+          curl -fsS http://127.0.0.1:8000/login > /dev/null || { docker logs smoke; exit 1; }
       - uses: docker/build-push-action@v6
         with:
           context: .

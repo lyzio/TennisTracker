@@ -1,12 +1,16 @@
 {% extends "base.html" %}
+{% from "_macros.html" import pinfield %}
 {% block body %}
 <div class="login card">
   <h1>🎾 Tennis</h1>
   <form method="post">
     <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-    <label>PIN code
-      <input type="password" name="pin" inputmode="numeric" autocomplete="current-password" required autofocus></label>
+    <label>Nickname
+      <input name="nickname" value="{{ nickname }}" maxlength="30" autocomplete="username" autocapitalize="off" autocorrect="off" required></label>
+    {{ pinfield('pin', '6-digit PIN', 'current-password') }}
     <button class="primary">Log in</button>
   </form>
+  {% if mail_enabled() %}<p><a href="{{ url_for('forgot') }}">Forgot your PIN?</a></p>
+  {% else %}<p class="muted">Forgot your PIN? Ask the admin.</p>{% endif %}
 </div>
 {% endblock %}

@@ -14,9 +14,9 @@
 <script src="{{ url_for('static', filename='app.js') }}" defer></script>
 </head>
 <body>
-{% if request.endpoint != 'login' %}
+{% if g.admin or g.player %}
 <nav>
-  {% for ep, label in [('index','Matches'),('new_match','New'),('stats_page','Stats'),('players_page','Players'),('rules','Rules')] %}
+  {% for ep, label in [('index','Matches'),('new_match','New'),('stats_page','Stats'),(('admin','Admin') if g.admin else ('me','Me')),('rules','Rules')] %}
   <a href="{{ url_for(ep) }}" {% if request.endpoint == ep %}class="on"{% endif %}>{{ label }}</a>
   {% endfor %}
 </nav>
@@ -28,9 +28,9 @@
   <button class="primary" id="install-button" hidden>Save as app</button>
   <p id="install-ios" hidden><b>Save as app:</b> tap Share, then “Add to Home Screen”.</p>
 </div>
-{% if request.endpoint != 'login' %}
+{% if g.admin or g.player %}
 <form method="post" action="{{ url_for('logout') }}" class="logout">
-  <input type="hidden" name="csrf" value="{{ csrf_token() }}"><button class="link">Log out</button>
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}"><button class="link">Log out {{ 'admin' if g.admin else g.player.name }}</button>
 </form>
 {% endif %}
 </main>

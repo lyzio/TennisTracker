@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block body %}
+<div class="login card">
+  <h1>{{ m.names[0] }} – {{ m.names[1] }}</h1>
+  <p>{{ m.played }} {{ m.time }}{% if m.place %}<br>{{ m.place }}{% endif %}</p>
+  {% if not m.planned %}<p class="muted">This game has already been played or started.</p>
+  {% else %}
+  <p>{{ who }}, are you in?
+    {% if answer %}<br><b>Your answer: {{ 'coming' if answer == 'yes' else 'not coming' }}</b>{% endif %}</p>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <button class="primary" name="answer" value="yes">I'm in</button>
+    <button name="answer" value="no">Can't make it</button>
+  </form>
+  {% endif %}
+</div>
+{% endblock %}
