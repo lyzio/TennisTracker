@@ -42,6 +42,43 @@ class Scoring(unittest.TestCase):
         s = scoring.replay(ev + "b" * 10, f)
         self.assertEqual((s["winner"], scoring.format_sets(s["sets"])), (1, "6-0 0-6 [0-10]"))
 
+    def calls(self, events, **rules):
+        s = scoring.replay(events, dict(F, **rules))
+        return s["change_ends"], s["new_server"], s["status"]
+
+    def test_calls_ends_and_server(self):
+        quiet, serve, both = (False, False, None), (False, True, None), (True, True, None)
+        self.assertEqual(self.calls(""), serve)
+        self.assertEqual(self.calls("a"), quiet)
+        self.assertEqual([self.calls("A" * n)[:2] for n in (1, 2, 3)], [(True, True), (False, True), (True, True)])
+        # set ends 6-3 (odd): change now. 6-4 (even): after the first game of the next set.
+        self.assertEqual(self.calls("AAABBBAAA"), both)
+        self.assertEqual(self.calls("AAAABBBBAA"), serve)
+        self.assertEqual(self.calls("AAAABBBBAA" + "B"), both)
+        # tie-break: server changes after points 1, 3, 5; ends after 6
+        six = "AB" * 6
+        self.assertEqual([self.calls(six + ("ab" * 6)[:n]) for n in range(7)],
+                         [serve, serve, quiet, serve, quiet, serve, (True, False, None)])
+
+    def test_calls_follow_the_rules(self):
+        deuce = "aaabbb"
+        self.assertEqual(self.calls(deuce)[2], "deuce")
+        s = scoring.replay(deuce + "b", F)
+        self.assertEqual((s["status"], s["leader"]), ("advantage", 1))
+        s = scoring.replay(deuce, dict(F, noad=1))
+        self.assertEqual((s["status"], s["side"]), ("deciding", None))
+        # short sets: tie-break at 4-4, and 5-3 ends the set with no change of ends
+        s = scoring.replay("AB" * 4, dict(F, games=4))
+        self.assertTrue(s["tiebreak"])
+        self.assertIn("at 4-4", s["notes"][0])
+        self.assertEqual(self.calls("AAABBBAA", games=4), (False, True, None))
+        self.assertEqual(self.calls("AAABBBBA", games=4)[:2], (False, True))      # into the tie-break at 4-4
+        # match tie-break after sets with an odd number of games
+        s = scoring.replay("AAABBBAAA" + "BBBAAABBB", dict(F, mtb=1))
+        self.assertTrue(s["match_tiebreak"] and s["change_ends"])
+        # points in a tie-break are never called deuce
+        self.assertIsNone(self.calls("AB" * 6 + "aaabbb")[2])
+
     def test_validate(self):
         ok = scoring.validate_result([(7, 6, 4), (3, 6, None), (7, 5, None)], F)
         self.assertEqual(ok[1], 0)

@@ -73,24 +73,40 @@ def replay(events, fmt, first_server=A):
     if tb and ((n + 1) // 2) % 2 == 1:
         serving = 1 - server
 
-    notes = []
+    # What the players should be told before the next point.
+    notes, new_server, change_ends, status, leader = [], False, False, None, None
+    deciding = False
     if winner is None:
-        if tb:
-            notes.append("Match tie-break: first to 10, win by 2" if mtb else "Tie-break: first to 7, win by 2")
-            if n and n % 6 == 0:
-                notes.append("Change ends")
-        else:
-            if fmt["noad"] and pts == [3, 3]:
-                notes.append("Deciding point: receiver chooses the side")
-            total = sum(games) if sum(games) else (sum(sets[-1]["score"]) if sets and not sets[-1]["mtb"] else 0)
-            if n == 0 and total % 2 == 1:
-                notes.append("Change ends")
+        if n == 0:
+            new_server = True
+            # Ends change after every odd game of a set, also counted across the set break.
+            if sum(games):
+                total = sum(games)
+            else:
+                total = sum(sets[-1]["score"]) if sets and not sets[-1]["mtb"] else 0
+            change_ends = total % 2 == 1
+        elif tb:
+            new_server = n % 2 == 1
+            change_ends = n % 6 == 0
+        if mtb:
+            notes.append("Match tie-break: first to 10, win by 2")
+        elif tb:
+            notes.append(f"Tie-break at {G}-{G}: first to 7, win by 2")
+        elif fmt["noad"] and pts == [3, 3]:
+            deciding, status = True, "deciding"
+        elif not fmt["noad"] and min(pts) >= 3:
+            if pts[0] == pts[1]:
+                status = "deuce"
+            else:
+                status, leader = "advantage", A if pts[0] > pts[1] else B
 
+    side = None if deciding else ("right (deuce)" if n % 2 == 0 else "left (ad)")
     return {
         "sets": sets, "won": won, "games": games, "winner": winner,
         "points": point_labels(pts, tb, fmt["noad"]), "raw_points": pts,
-        "server": serving, "side": "right (deuce)" if n % 2 == 0 else "left (ad)",
+        "server": serving, "side": side,
         "tiebreak": tb, "match_tiebreak": mtb, "notes": notes, "events": applied,
+        "new_server": new_server, "change_ends": change_ends, "status": status, "leader": leader,
     }
 
 

@@ -48,7 +48,17 @@
 <p class="winner">{{ m.names[m.winner] }} wins</p>
 <p><a href="{{ url_for('stats_page', a=m.p1, b=m.p2) }}">Head-to-head: {{ m.names[0] }} vs {{ m.names[1] }}</a></p>
 {% elif st %}
-<p class="muted">● {{ m.names[st.server] }} serves from the {{ st.side }} side</p>
+{% if st.change_ends or st.new_server or st.status %}
+<div class="call" role="status">
+  {% if st.change_ends or st.new_server %}
+  <p>{% if st.change_ends %}⇄ Change ends{% endif %}{{ ' · ' if st.change_ends and st.new_server }}{% if st.new_server %}{{ short[st.server] }} to serve{% endif %}</p>
+  {% endif %}
+  {% if st.status == 'deuce' %}<p>Deuce</p>
+  {% elif st.status == 'advantage' %}<p>Advantage {{ short[st.leader] }}</p>
+  {% elif st.status == 'deciding' %}<p>Deciding point<br><small>Receiver chooses the side</small></p>{% endif %}
+</div>
+{% endif %}
+<p class="muted">● {{ m.names[st.server] }} serves{% if st.side %} from the {{ st.side }} side{% endif %}</p>
 {% for n in st.notes %}<p class="note">{{ n }}</p>{% endfor %}
 {% endif %}
 

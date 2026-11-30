@@ -59,3 +59,6 @@ nav a.brand{flex:0 0 auto;padding:7px 4px 3px 10px}
 nav a.brand img{display:block;border-radius:8px;box-shadow:0 0 0 1px #ffffff40}
 .logo{display:block;margin:6px auto 0}
 .wordmark{margin:8px 0 16px;font-weight:800;letter-spacing:.08em}
+.call{background:var(--clay);color:var(--card);border-radius:12px;padding:10px 14px;margin:12px 0;text-align:center;font-size:1.25rem;font-weight:800}
+.call p{margin:2px 0}
+.call small{color:inherit;font-weight:400;font-size:.9rem}
