@@ -271,6 +271,19 @@ class Web(unittest.TestCase):
             r.close()
 
 
+class MailErrors(unittest.TestCase):
+    def test_reason_is_readable(self):
+        e = mail.smtplib.SMTPAuthenticationError(535, b"5.7.8 Authentication failed")
+        self.assertIn("535 5.7.8 Authentication failed", mail.describe(e))
+        self.assertIn("SMTP_PASS", mail.describe(e))
+        e = mail.smtplib.SMTPSenderRefused(550, b"sender not valid", "t@x.se")
+        self.assertIn("MAIL_FROM", mail.describe(e))
+        errors = []
+        with mock.patch.object(mail.smtplib, "SMTP", side_effect=OSError("no route")):
+            self.assertEqual(len(mail.send([mail.message("a@x.se", "s", "t")], errors)), 1)
+        self.assertIn("SMTP_HOST", errors[0])
+
+
 class Upgrade(unittest.TestCase):
     def test_upgrade_from_first_version(self):
         path = os.path.join(tempfile.mkdtemp(), "old.db")

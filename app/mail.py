@@ -36,8 +36,30 @@ def message(to, subject, text, ics=None, cancel=False):
     return m
 
 
-def send(messages):
-    """Send over one connection. Returns the addresses that failed."""
+def describe(e):
+    """The server's own words, plus where to look."""
+    if isinstance(e, smtplib.SMTPRecipientsRefused):
+        code, reply = next(iter(e.recipients.values()), (0, b""))
+    else:
+        code, reply = getattr(e, "smtp_code", None), getattr(e, "smtp_error", None)
+    if isinstance(reply, bytes):
+        reply = reply.decode(errors="replace")
+    text = f"{code} {reply}" if code else str(e)
+    hint = ""
+    if isinstance(e, smtplib.SMTPAuthenticationError):
+        hint = " Check SMTP_USER and SMTP_PASS."
+    elif isinstance(e, smtplib.SMTPSenderRefused):
+        hint = " Check that MAIL_FROM is an allowed sender."
+    elif isinstance(e, ssl.SSLError):
+        hint = " Check SMTP_PORT and SMTP_SECURITY."
+    elif isinstance(e, OSError) and not isinstance(e, smtplib.SMTPException):
+        hint = " Check SMTP_HOST and SMTP_PORT."
+    return f"{type(e).__name__}: {text[:300]}.{hint}"
+
+
+def send(messages, errors=None):
+    """Send over one connection. Returns the addresses that failed; reasons go into `errors`."""
+    errors = [] if errors is None else errors
     failed = []
     try:
         context = ssl.create_default_context()
@@ -54,10 +76,12 @@ def send(messages):
                 try:
                     smtp.send_message(m)
                 except smtplib.SMTPException as e:
-                    print(f"mail: could not send: {type(e).__name__}", flush=True)
+                    errors.append(describe(e))
+                    print(f"mail: {errors[-1]}", flush=True)
                     failed.append(str(m["To"]))
     except (OSError, smtplib.SMTPException) as e:
-        print(f"mail: {type(e).__name__}: {e}", flush=True)
+        errors.append(describe(e))
+        print(f"mail: {errors[-1]}", flush=True)
         return [str(m["To"]) for m in messages]
     return failed
 

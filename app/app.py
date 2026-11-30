@@ -371,8 +371,9 @@ def admin_action(f):
     if action == "testmail":
         to = f.get("email", "").strip()
         if mail.enabled() and mail.valid_address(to):
-            failed = mail.send([mail.message(to, "Tennis: test mail", "Mail from the tennis tracker works.\n")])
-            flash("Could not send. See: podman logs tennis" if failed else "Test mail sent.")
+            errors = []
+            failed = mail.send([mail.message(to, "Tennis: test mail", "Mail from the tennis tracker works.\n")], errors)
+            flash("Could not send. " + " ".join(errors) if failed else "Test mail accepted by the mail server.")
         else:
             flash("Check the address and the mail settings.")
         return None
