@@ -202,6 +202,28 @@ class Web(unittest.TestCase):
         self.assertTrue(self.logged_in(self.login("Bo", "907214")))
         self.assertEqual(q("select email from players where name='Bo'"), [("new@x.se",)])
 
+    def test_name_shown_separately_from_nickname(self):
+        bo = self.login("Bo")
+        self.post(bo, "/me", current="482913", full_name="  Bo   Berg ", email="bo@x.se")
+        self.post(self.admin, "/admin", action="save", id=str(self.ids["Åke"]), name="Åke",
+                  full_name="Åke Ek", email="ake@x.se")
+        self.assertTrue(self.logged_in(self.login("bo")))           # nickname still logs in
+        self.assertFalse(self.logged_in(self.login("Bo Berg")))     # the name does not
+        _, mid = self.new(bo, "Åke", "Bo", action="plan")
+        self.post(bo, f"/match/{mid}/invite")
+        text = next(m for m in self.sent if m["To"] == "ake@x.se").get_body(("plain",)).get_content()
+        self.assertIn("Hi Åke Ek,", text)
+        self.assertIn("Åke Ek - Bo Berg", text)
+        self.assertIn("Bo Berg", bo.get("/").text)
+        page = self.post(bo, f"/match/{mid}/start", server="0").text
+        self.assertIn("<b>Åke</b>", page)                           # first name on the button
+        self.assertIn("Åke Ek", page)                               # full name on the scoreboard
+        for taken in ("bo berg", "Åke"):
+            r = self.post(self.admin, "/admin", action="save", id=str(self.ids["Cia"]), name="Cia", full_name=taken)
+            self.assertIn("already uses", r.text, taken)
+        self.assertIn("already uses", self.post(bo, "/me", current="482913", full_name="cia").text)
+        self.assertEqual(web.short_names(["Anna Ek", "Anna Berg"]), ["Anna Ek", "Anna Berg"])
+
     def test_invitation_answer_move_cancel(self):
         ake = self.login("Åke")
         _, mid = self.new(ake, "Åke", "Bo", action="plan", time="18:00", place="Hall 2; court, 1")
@@ -263,7 +285,7 @@ class Upgrade(unittest.TestCase):
         web.init_db(path)                   # safe to run again
         con = sqlite3.connect(path)
         self.assertEqual(con.execute("select planned, time, uid, sequence from matches").fetchone(), (0, "", "", 0))
-        self.assertEqual(con.execute("select email, pin_hash from players").fetchone(), ("", ""))
+        self.assertEqual(con.execute("select email, pin_hash, full_name from players").fetchone(), ("", "", ""))
         con.close()
 
 

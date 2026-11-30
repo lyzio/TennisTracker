@@ -1,9 +1,11 @@
 {% extends "base.html" %}
 {% from "_macros.html" import pinfield %}
 {% block body %}
-<h1>{{ p.name }}</h1>
+<h1>{{ display(p) }}</h1>
+<p class="muted">You log in as <b>{{ p.name }}</b>.</p>
 <form method="post">
   <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <label>Name shown to others (optional) <input name="full_name" value="{{ p.full_name }}" maxlength="50" autocomplete="name"></label>
   <label>E-mail (for invitations and PIN links) <input type="email" name="email" value="{{ p.email }}" maxlength="120"></label>
   {{ pinfield('pin', 'New PIN (leave empty to keep)', required=false) }}
   {{ pinfield('pin2', 'Repeat new PIN', required=false) }}

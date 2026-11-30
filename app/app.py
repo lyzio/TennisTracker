@@ -62,7 +62,8 @@ ADDED = {
                 "sequence": "INTEGER NOT NULL DEFAULT 0"},
     "players": {"email": "TEXT NOT NULL DEFAULT ''", "pin_hash": "TEXT NOT NULL DEFAULT ''",
                 "session_key": "TEXT NOT NULL DEFAULT ''", "token_hash": "TEXT NOT NULL DEFAULT ''",
-                "token_expires": "REAL NOT NULL DEFAULT 0"},
+                "token_expires": "REAL NOT NULL DEFAULT 0",
+                "full_name": "TEXT NOT NULL DEFAULT ''"},
 }
 MAX_LINKS = 10
 ADMIN_HOURS = 12
@@ -268,7 +269,7 @@ def make_pin_link(pid, hours, base):
 
 def pin_mail(p, link, lasts):
     return mail.message(p["email"], "Tennis: choose your PIN",
-                        f"Hi {p['name']},\n\nChoose your 6-digit PIN for the tennis tracker here:\n{link}\n\n"
+                        f"Hi {display(p)},\n\nChoose your 6-digit PIN for the tennis tracker here:\n{link}\n\n"
                         f"Your nickname is: {p['name']}\nThe link works once, for {lasts}.\n"
                         "If you did not expect this mail you can ignore it.\n")
 
@@ -329,14 +330,19 @@ def me():
         else:
             limiter.clear(who)
             email, pin = f.get("email", "").strip(), f.get("pin", "")
-            if email and not mail.valid_address(email):
+            full = clean_full_name(f.get("full_name", ""))
+            if name_taken(p["id"], full):
+                flash("Another player already uses that name.")
+            elif email and not mail.valid_address(email):
                 flash("Check the e-mail address.")
             elif pin and (auth.pin_problem(pin) or pin != f.get("pin2")):
                 flash(auth.pin_problem(pin) or "The new PINs don't match.")
             else:
                 with db():
                     # A changed address voids links sent to the old one.
-                    db().execute("UPDATE players SET email=?, token_hash='' WHERE id=?", (email, p["id"]))
+                    db().execute("UPDATE players SET full_name=?, email=?,"
+                                 " token_hash=CASE WHEN email=? THEN token_hash ELSE '' END WHERE id=?",
+                                 (full, email, email, p["id"]))
                 if pin:
                     log_in_player(p["id"], set_player_pin(p["id"], pin))
                 flash("Saved.")
@@ -355,7 +361,7 @@ def admin():
         if link is None:
             return redirect(url_for("admin"))
     used = {r[0] for r in db().execute("SELECT p1 FROM matches UNION SELECT p2 FROM matches")}
-    rows = db().execute("SELECT * FROM players ORDER BY name COLLATE NOCASE").fetchall()
+    rows = sorted(db().execute("SELECT * FROM players").fetchall(), key=lambda r: display(r).casefold())
     return render_template("admin.html", players=rows, used=used, link=link)
 
 
@@ -374,21 +380,21 @@ def admin_action(f):
     p = db().execute("SELECT * FROM players WHERE id=?", (pid,)).fetchone()
     if action in ("add", "save"):
         name, email = clean_name(f.get("name", "")), f.get("email", "").strip()
-        clash = find_player(name)
+        full = clean_full_name(f.get("full_name", ""))
         if not name:
             flash("Type a nickname.")
-        elif clash and clash["id"] != pid:
-            flash("That nickname already exists.")
+        elif name_taken(pid, name, full):
+            flash("Another player already uses that nickname or name.")
         elif email and not mail.valid_address(email):
             flash("Check the e-mail address.")
         else:
             with db():
                 if action == "add":
-                    db().execute("INSERT INTO players(name,email) VALUES (?,?)", (name, email))
+                    db().execute("INSERT INTO players(name,full_name,email) VALUES (?,?,?)", (name, full, email))
                 elif p:
-                    db().execute("UPDATE players SET name=?, email=?,"
+                    db().execute("UPDATE players SET name=?, full_name=?, email=?,"
                                  " token_hash=CASE WHEN email=? THEN token_hash ELSE '' END WHERE id=?",
-                                 (name, email, email, pid))
+                                 (name, full, email, email, pid))
             flash("Saved.")
     elif not p:
         flash("No such player.")
@@ -400,20 +406,20 @@ def admin_action(f):
         else:
             set_player_pin(pid, pin)
             limiter.clear("pin:" + p["name"].casefold())
-            flash(f"PIN set for {p['name']}.")
+            flash(f"PIN set for {display(p)}.")
     elif action == "link":
-        return p["name"], make_pin_link(pid, 7 * 24, mail.PUBLIC_URL or request.url_root.rstrip("/"))
+        return display(p), make_pin_link(pid, 7 * 24, mail.PUBLIC_URL or request.url_root.rstrip("/"))
     elif action == "mail":
         if not (mail.enabled() and p["email"]):
             flash("Mail is not set up, or the player has no address.")
         elif mail.send([pin_mail(p, make_pin_link(pid, 7 * 24, mail.PUBLIC_URL), "7 days")]):
             flash("Could not send. See: podman logs tennis")
         else:
-            flash(f"PIN link mailed to {p['name']}.")
+            flash(f"PIN link mailed to {display(p)}.")
     elif action == "block":
         with db():
             db().execute("UPDATE players SET pin_hash='', session_key='', token_hash='' WHERE id=?", (pid,))
-        flash(f"{p['name']} can no longer log in.")
+        flash(f"{display(p)} can no longer log in.")
     elif action == "delete":
         try:
             with db():
@@ -425,8 +431,34 @@ def admin_action(f):
 
 
 # ---------- data helpers ----------
+def display(p):
+    """The name others see. `name` in the database is the nickname used to log in."""
+    return p["full_name"] or p["name"]
+
+
+app.jinja_env.globals["display"] = display
+
+
 def players():
-    return {r["id"]: r["name"] for r in db().execute("SELECT * FROM players ORDER BY name COLLATE NOCASE")}
+    rows = db().execute("SELECT * FROM players").fetchall()
+    return {r["id"]: display(r) for r in sorted(rows, key=lambda r: display(r).casefold())}
+
+
+def short_names(names):
+    """First names for the score buttons, unless both players share one."""
+    first = [n.split()[0] for n in names]
+    return list(names) if first[0].casefold() == first[1].casefold() else first
+
+
+def clean_full_name(s):
+    return " ".join(s.split())[:50]
+
+
+def name_taken(pid, *wanted):
+    """True if another player already goes by one of these, as nickname or name."""
+    wanted = {w.casefold() for w in wanted if w}
+    return any(r["id"] != pid and wanted & {r["name"].casefold(), r["full_name"].casefold()}
+               for r in db().execute("SELECT * FROM players"))
 
 
 def fmt_of(r):
@@ -553,7 +585,7 @@ def match(mid):
     links = db().execute("SELECT * FROM links WHERE match_id=? ORDER BY id", (mid,)).fetchall()
     invites = {r["player_id"]: r["answer"] for r in
                db().execute("SELECT player_id, answer FROM invites WHERE match_id=?", (mid,))}
-    return render_template("match.html", m=m, st=state, links=links, max_links=MAX_LINKS, invites=invites)
+    return render_template("match.html", m=m, st=state, short=short_names(m["names"]), links=links, max_links=MAX_LINKS, invites=invites)
 
 
 @app.post("/match/<int:mid>/start")
@@ -688,7 +720,7 @@ def delete_match(mid):
 
 # ---------- invitations ----------
 def invitees(mid):
-    return db().execute("SELECT i.*, p.name, p.email FROM invites i JOIN players p ON p.id=i.player_id"
+    return db().execute("SELECT i.*, COALESCE(NULLIF(p.full_name,''), p.name) AS name, p.email FROM invites i JOIN players p ON p.id=i.player_id"
                         " WHERE i.match_id=? AND p.email<>''", (mid,)).fetchall()
 
 

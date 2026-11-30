@@ -58,11 +58,11 @@
   <input type="hidden" name="n" value="{{ m.events|length }}">
   {% if st.winner is none %}
   <div class="two">
-    {% for p, ev in [(0,'a'),(1,'b')] %}<button class="point" name="ev" value="{{ ev }}">Point<br><b>{{ m.names[p] }}</b></button>{% endfor %}
+    {% for p, ev in [(0,'a'),(1,'b')] %}<button class="point" name="ev" value="{{ ev }}">Point<br><b>{{ short[p] }}</b></button>{% endfor %}
   </div>
   {% if st.raw_points == [0, 0] and not st.match_tiebreak %}
   <div class="two">
-    {% for p, ev in [(0,'A'),(1,'B')] %}<button name="ev" value="{{ ev }}">Whole game to {{ m.names[p] }}</button>{% endfor %}
+    {% for p, ev in [(0,'A'),(1,'B')] %}<button name="ev" value="{{ ev }}">Whole game to {{ short[p] }}</button>{% endfor %}
   </div>
   {% endif %}
   {% endif %}

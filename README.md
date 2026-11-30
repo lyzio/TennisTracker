@@ -4,7 +4,7 @@ A small self-hosted tennis score tracker for a group of friends.
 Flask + SQLite in one container.
 
 * Any number of players (singles).
-* Personal login: nickname + 6-digit PIN. `/admin` (password) manages the players.
+* Personal login: nickname + 6-digit PIN, with an optional name shown to others. `/admin` (password) manages the players.
 * Only the two players in a match, and the admin, can change it.
 * Optional mail: PIN links, and game invitations with calendar file and accept/decline.
 * Live scoring, point by point or whole games, with undo. Or type in the result.

@@ -12,7 +12,8 @@
 <h2>Add a player</h2>
 <form method="post">
   <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-  <label>Nickname <input name="name" maxlength="30" required></label>
+  <label>Nickname (for login) <input name="name" maxlength="30" autocapitalize="off" required></label>
+  <label>Name shown to others (optional) <input name="full_name" maxlength="50"></label>
   <label>E-mail (optional) <input type="email" name="email" maxlength="120"></label>
   <button class="primary" name="action" value="add">Add player</button>
 </form>
@@ -20,10 +21,11 @@
 <h2>Players</h2>
 {% for p in players %}
 <details>
-  <summary>{{ p.name }} <small>{{ 'can log in' if p.pin_hash else 'no login yet' }}</small></summary>
+  <summary>{{ display(p) }} <small>{% if p.full_name %}{{ p.name }} · {% endif %}{{ 'can log in' if p.pin_hash else 'no login yet' }}</small></summary>
   <form method="post">
     <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ p.id }}">
-    <label>Nickname <input name="name" value="{{ p.name }}" maxlength="30" required></label>
+    <label>Nickname (for login) <input name="name" value="{{ p.name }}" maxlength="30" autocapitalize="off" required></label>
+    <label>Name shown to others (optional) <input name="full_name" value="{{ p.full_name }}" maxlength="50"></label>
     <label>E-mail <input type="email" name="email" value="{{ p.email }}" maxlength="120"></label>
     <button name="action" value="save">Save</button>
   </form>
