@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% set pdf = 'https://www.world.tennis/media/7221/2026-rules-of-tennis-english.pdf' %}
+{% block body %}
+<h1>Rules, the short version</h1>
+<p>A plain-language summary. If you disagree on court, the official text decides:<br>
+<a href="{{ pdf }}" target="_blank" rel="noopener noreferrer">Rules of Tennis 2026 (official PDF)</a> ·
+<a href="https://www.itftennis.com/en/about-us/governance/rules-and-regulations/" target="_blank" rel="noopener noreferrer">Rules and regulations page (newer editions)</a></p>
+<p class="toc"><a href="#score">Scoring</a><a href="#serve">Serving</a><a href="#ends">Changing ends</a><a href="#point">Losing a point</a><a href="#let">Lets</a><a href="#alt">Short formats</a><a href="#time">Time</a></p>
+
+<details id="score" open><summary>Scoring: points, games, sets, match (rules 5–7)</summary>
+<ul>
+<li><b>Game:</b> 0, 15, 30, 40, game. At 40-40 (deuce) you must win two points in a row: advantage, then game.</li>
+<li><b>Set:</b> first to 6 games with a lead of 2. At 6-6 a tie-break is normally played.</li>
+<li><b>Tie-break:</b> count 1, 2, 3… First to 7 with a lead of 2. The set is recorded 7-6.</li>
+<li><b>Match:</b> best of 3 sets (first to 2) or best of 5 (first to 3).</li>
+<li>Agree on the format before you start.</li>
+</ul></details>
+
+<details id="serve"><summary>Serving (rules 14–19)</summary>
+<ul>
+<li>Serve alternates every game. In a tie-break one player serves 1 point, then you take turns serving 2.</li>
+<li>Stand behind the baseline. Start each game from the right side, then alternate left and right.</li>
+<li>The serve must land in the diagonally opposite service box.</li>
+<li>You get two attempts. Two faults in a row (double fault) lose the point.</li>
+<li><b>Foot fault:</b> touching the baseline or court before you hit the ball, or walking/running during the motion.</li>
+<li>Tossing the ball and not swinging is allowed. Swinging and missing is a fault.</li>
+</ul></details>
+
+<details id="ends"><summary>Changing ends (rule 10)</summary>
+<ul>
+<li>After the 1st, 3rd, 5th… game of each set.</li>
+<li>At the end of a set if it had an odd number of games. If even, change after the first game of the next set.</li>
+<li>In a tie-break, after every 6 points.</li>
+</ul></details>
+
+<details id="point"><summary>Ball in or out, and losing a point (rules 12, 24)</summary>
+<ul>
+<li>A ball touching a line is <b>in</b>.</li>
+<li>You lose the point if the ball bounces twice before you return it, or your shot lands out or in the net.</li>
+<li>You also lose it if you or your racket touch the net or posts, or the opponent's court, while the ball is in play.</li>
+<li>Also: hitting the ball before it has crossed the net, hitting it twice on purpose, or letting it touch your body or clothes.</li>
+<li>A ball that clips the net during a rally and lands in is good.</li>
+</ul></details>
+
+<details id="let"><summary>Lets: when to replay (rules 22–23)</summary>
+<ul>
+<li>A serve that touches the net and lands in the right box is replayed. This does not remove an earlier fault.</li>
+<li>A serve is replayed if the receiver was not ready.</li>
+<li>A disturbance, such as a ball rolling in from the next court, normally means replaying the whole point.</li>
+</ul></details>
+
+<details id="alt"><summary>Short formats (appendix in the rule book)</summary>
+<ul>
+<li><b>No-ad:</b> at deuce one deciding point; the receiver chooses which side to receive on.</li>
+<li><b>Short sets:</b> first to 4 games with a lead of 2, tie-break at 4-4.</li>
+<li><b>Match tie-break:</b> at one set all, play to 10 points with a lead of 2 instead of a third set.</li>
+</ul></details>
+
+<details id="time"><summary>Time limits (rule 29)</summary>
+<ul>
+<li>Up to 25 seconds between points.</li>
+<li>90 seconds when changing ends, 120 seconds between sets.</li>
+<li>No sit-down break after the first game of a set or during a tie-break.</li>
+</ul></details>
+{% endblock %}

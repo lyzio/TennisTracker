@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% from "_macros.html" import matchlist %}
+{% block body %}
+<h1>Statistics</h1>
+{% if not table %}<p class="muted">Statistics appear after the first finished match.</p>{% else %}
+
+<h2>Head-to-head</h2>
+<form method="get" class="row">
+  {% for key, cur in [('a', a), ('b', b)] %}
+  <select name="{{ key }}" aria-label="Player {{ key|upper }}">
+    {% for id, name in names.items() %}<option value="{{ id }}" {{ 'selected' if id == cur or (cur is none and key == 'b' and loop.index == 2) }}>{{ name }}</option>{% endfor %}
+  </select>
+  {% endfor %}
+  <button class="primary">Compare</button>
+</form>
+{% if h2h %}
+  {% if not h2h.a.p %}<p class="muted">{{ h2h.names[0] }} and {{ h2h.names[1] }} have no finished matches against each other.</p>
+  {% else %}
+  <div class="scroll"><table>
+    <tr><th>{{ h2h.names[0] }}</th><th></th><th>{{ h2h.names[1] }}</th></tr>
+    {% for label, k in [('Matches won','w'),('Sets won','sw'),('Games won','gw'),('Tie-breaks won','tbw'),('Current streak','streak')] %}
+    <tr><td class="big">{{ h2h.a[k] }}</td><td class="muted">{{ label }}</td><td class="big">{{ h2h.b[k] }}</td></tr>
+    {% endfor %}
+  </table></div>
+  {{ matchlist(h2h.matches) }}
+  {% endif %}
+{% endif %}
+
+<h2>All players</h2>
+<div class="scroll"><table>
+  <tr><th>Player</th><th>W-L</th><th>Win %</th><th>Sets</th><th>Games</th><th>Tie-br.</th><th>Streak</th><th>Last 5</th></tr>
+  {% for r in table %}
+  <tr><td class="name">{{ r.name }}</td><td>{{ r.w }}-{{ r.l }}</td><td>{{ r.pct }}</td><td>{{ r.sw }}-{{ r.sl }}</td>
+      <td>{{ r.gw }}-{{ r.gl }}</td><td>{{ r.tbw }}-{{ r.tbl }}</td><td>{{ r.streak }}</td><td>{{ r.last5|join(' ') }}</td></tr>
+  {% endfor %}
+</table></div>
+
+<h2>Who beats whom</h2>
+<p class="muted">Matches won-lost for the player on the left. Tap a cell for details.</p>
+<div class="scroll"><table>
+  <tr><th></th>{% for id in ids %}<th>{{ names[id] }}</th>{% endfor %}</tr>
+  {% for x in ids %}
+  <tr><td class="name">{{ names[x] }}</td>
+    {% for y in ids %}
+    <td>{% if x == y %}·{% elif grid[x][y] != [0, 0] %}<a href="{{ url_for('stats_page', a=x, b=y) }}">{{ grid[x][y][0] }}-{{ grid[x][y][1] }}</a>{% else %}–{% endif %}</td>
+    {% endfor %}
+  </tr>
+  {% endfor %}
+</table></div>
+{% endif %}
+{% endblock %}

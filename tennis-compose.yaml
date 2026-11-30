@@ -1,0 +1,16 @@
+x-podman:
+  in_pod: false          # keep-id does not work inside a pod
+
+services:
+  tennis:
+    image: ghcr.io/lyzio/tennistracker:latest
+    container_name: tennis
+    restart: unless-stopped
+    userns_mode: keep-id # container uid 1000 = host uid 1000
+    env_file: tennis.env
+    environment:
+      TZ: Europe/Stockholm
+    ports:
+      - "127.0.0.1:8103:8000"
+    volumes:
+      - /opt/container-data/tennis/data:/data

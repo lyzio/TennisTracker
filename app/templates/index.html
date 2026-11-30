@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% from "_macros.html" import matchlist %}
+{% block body %}
+<a class="button primary" href="{{ url_for('new_match') }}">+ New or planned match</a>
+{% if upcoming %}<h2>Planned</h2>
+{% if upcoming[0].played < today %}<p class="muted">A planned date has passed: open it to enter the result, move it or delete it.</p>{% endif %}
+{{ matchlist(upcoming) }}{% endif %}
+{% if ongoing %}<h2>In progress</h2>{{ matchlist(ongoing) }}{% endif %}
+<h2>Results</h2>
+{% if done %}{{ matchlist(done) }}{% else %}<p class="muted">No finished matches yet.</p>{% endif %}
+{% endblock %}

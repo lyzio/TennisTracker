@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#14432f">
+<meta name="robots" content="noindex">
+<title>{% block title %}Tennis{% endblock %}</title>
+<link rel="icon" href="{{ url_for('static', filename='ball.svg') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<link rel="manifest" href="{{ url_for('manifest') }}">
+<link rel="apple-touch-icon" href="{{ url_for('static', filename='apple-touch-icon.png') }}">
+<meta name="apple-mobile-web-app-title" content="Tennis">
+<script src="{{ url_for('static', filename='app.js') }}" defer></script>
+</head>
+<body>
+{% if request.endpoint != 'login' %}
+<nav>
+  {% for ep, label in [('index','Matches'),('new_match','New'),('stats_page','Stats'),('players_page','Players'),('rules','Rules')] %}
+  <a href="{{ url_for(ep) }}" {% if request.endpoint == ep %}class="on"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</nav>
+{% endif %}
+<main>
+{% for msg in get_flashed_messages() %}<p class="flash">{{ msg }}</p>{% endfor %}
+{% block body %}{% endblock %}
+<div class="card install" id="install" hidden>
+  <button class="primary" id="install-button" hidden>Save as app</button>
+  <p id="install-ios" hidden><b>Save as app:</b> tap Share, then “Add to Home Screen”.</p>
+</div>
+{% if request.endpoint != 'login' %}
+<form method="post" action="{{ url_for('logout') }}" class="logout">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}"><button class="link">Log out</button>
+</form>
+{% endif %}
+</main>
+</body>
+</html>

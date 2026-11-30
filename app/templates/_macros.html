@@ -1,0 +1,43 @@
+{% macro matchlist(ms) %}
+<ul class="matches">
+{% for m in ms %}
+  <li><a href="{{ url_for('match', mid=m.id) }}">
+    <small>{{ m.played }}{{ ' ' ~ m.time if m.time }}{{ ' · ' ~ m.place if m.place }}{% if m.winner is none and not m.planned %} · in progress{% endif %}</small>
+    <span><b class="{{ 'win' if m.winner == 0 }}">{{ m.names[0] }}</b> – <b class="{{ 'win' if m.winner == 1 }}">{{ m.names[1] }}</b></span>
+    {% if not m.planned %}<span class="score">{{ m.score or '0-0' }}</span>{% endif %}
+  </a></li>
+{% endfor %}
+</ul>
+{% endmacro %}
+
+{% macro formatfields(f) %}
+<label>Match <select name="best_of">
+  {% for v, t in [(3,'Best of 3 sets'),(1,'One set'),(5,'Best of 5 sets')] %}<option value="{{ v }}" {{ 'selected' if f.get('best_of') == v|string }}>{{ t }}</option>{% endfor %}
+</select></label>
+<label>Sets <select name="games">
+  <option value="6">First to 6 games (tie-break at 6-6)</option>
+  <option value="4" {{ 'selected' if f.get('games') == '4' }}>Short: first to 4 games (tie-break at 4-4)</option>
+</select></label>
+<label class="check"><input type="checkbox" name="mtb" {{ 'checked' if f.get('mtb') }}> 10-point match tie-break instead of the final set</label>
+<label class="check"><input type="checkbox" name="noad" {{ 'checked' if f.get('noad') }}> No-ad (one deciding point at deuce)</label>
+{% endmacro %}
+
+{% macro whenfields(f, date) %}
+<label>Date <input type="date" name="played" value="{{ f.get('played', date) }}" required></label>
+<label>Time (optional) <input type="time" name="time" value="{{ f.get('time', '') }}"></label>
+<label>Place <input name="place" value="{{ f.get('place', '') }}" maxlength="80" placeholder="Club, court…"></label>
+<label>Note <input name="note" value="{{ f.get('note', '') }}" maxlength="200" placeholder="Balls, weather…"></label>
+{% endmacro %}
+
+{% macro setinputs(f, names) %}
+<table class="entry">
+  <tr><th>Set</th><th>{{ names[0] }}</th><th>{{ names[1] }}</th><th>Tie-break<br><small>loser's points</small></th></tr>
+  {% for i in range(1, 6) %}
+  <tr><td>{{ i }}</td>
+    {% for k, who in [('a', names[0]), ('b', names[1]), ('t', 'tie-break')] %}
+    <td><input name="s{{ i }}{{ k }}" value="{{ f.get('s%d%s' % (i, k), '') }}" inputmode="numeric" maxlength="2" aria-label="Set {{ i }} {{ who }}"></td>
+    {% endfor %}
+  </tr>
+  {% endfor %}
+</table>
+{% endmacro %}

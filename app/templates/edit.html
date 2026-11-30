@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% from "_macros.html" import setinputs %}
+{% block body %}
+<h1>{{ m.names[0] }} – {{ m.names[1] }}</h1>
+<form method="post">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <label>Date <input type="date" name="played" value="{{ f.get('played', '') }}" required></label>
+  <label>Note <input name="note" value="{{ f.get('note', '') }}" maxlength="200"></label>
+  {{ setinputs(f, m.names) }}
+  {% if m.live %}<p class="muted">Saving here replaces the live scoring for this match, so Undo is no longer available.</p>{% endif %}
+  <button class="primary">Save final result</button>
+</form>
+<h2>Delete</h2>
+<form method="post" action="{{ url_for('delete_match', mid=m.id) }}">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <label class="check"><input type="checkbox" name="sure" required> Yes, delete this match</label>
+  <button class="danger">Delete match</button>
+</form>
+<p><a href="{{ url_for('match', mid=m.id) }}">Back</a></p>
+{% endblock %}
