@@ -81,6 +81,12 @@ def seed():
         n += 1
     planned = post(clients["Sam"], "/new", p1=str(ids["Sam"]), p2=str(ids["Alex"]), played=day(-4), time="18:30", best_of="3",
                    games="6", action="plan", place="Hall 2", next_by="loser", remind_days="7")
+    planned_id = int(planned.request.path.rsplit("/", 1)[1])
+    post(clients["Sam"], f"/match/{planned_id}/repeat", every="1")
+    post(clients["Robin"], "/board", act="post", day=day(-6), time="19:00", place="Hall 2", note="Any level, I bring balls")
+    with web.app.app_context():
+        board_id = web.db().execute("SELECT id FROM board_posts").fetchone()["id"]
+    post(clients["Sam"], "/board", act="in", id=str(board_id))
     return ids, {"finished": finished, "live": live, "planned": int(planned.request.path.rsplit("/", 1)[1])}
 
 
@@ -134,6 +140,10 @@ def main():
             shot("year", "/year")
             shot("month", "/month")
             shot("me", "/me")
+            shot("board", "/board", full=False)
+            shot("series", "/series", full=False)
+            page.goto(base + f"/match/{m['finished']}/card.png")
+            page.screenshot(path=os.path.join(OUT, "card.png"))
             browser.close()
     finally:
         server.terminate()
