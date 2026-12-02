@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import setinputs, formatfields, whenfields, nextfields %}
+{% from "_macros.html" import setinputs, formatfields, whenfields, nextfields, kindfields %}
 {% block body %}
 <h1>New match</h1>
 <form method="post">
@@ -23,6 +23,7 @@
       <option value="0">Player 1</option><option value="1" {{ 'selected' if f.get('server') == '1' }}>Player 2</option>
     </select></label>
   </fieldset>
+  <fieldset><legend>Surface and type</legend>{{ kindfields(f) }}</fieldset>
   <fieldset><legend>After the game</legend>
     {{ nextfields(f) }}
   </fieldset>

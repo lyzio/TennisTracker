@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>Court costs</h1>
+{% for debtor, creditor, cents, a, b, n in rows %}
+<form method="post" class="card">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="a" value="{{ a }}"><input type="hidden" name="b" value="{{ b }}">
+  <p><b>{{ debtor }}</b> owes <b>{{ creditor }}</b> {{ money(cents) }} <span class="muted">({{ n }} match{{ '' if n == 1 else 'es' }})</span></p>
+  {% if g.admin or (g.player and g.player.id in (a, b)) %}<button name="act" value="settle">Mark as settled</button>{% endif %}
+</form>
+{% else %}<p class="muted">Nobody owes anything. Enter the court cost on a match page (Details).</p>{% endfor %}
+<p class="muted">Each court cost is split in half between the two players.</p>
+{% endblock %}

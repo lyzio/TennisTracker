@@ -422,7 +422,7 @@ class Web(unittest.TestCase):
         link = re.search(r"/p/(\S+)", self.sent[0].get_body(("plain",)).get_content()).group(1)
         anon = web.app.test_client()
         self.assertEqual(anon.get("/p/" + link).status_code, 200)         # no login needed
-        self.assertEqual(anon.get("/p/" + link[:-1] + "0").status_code, 404)
+        self.assertEqual(anon.get("/p/" + link[:-1] + ("1" if link[-1] != "1" else "2")).status_code, 404)
         self.assertEqual(anon.get("/proposal/%d" % pid).status_code, 302)
         ids = [r[0] for r in q("select id from proposal_dates where proposal_id=? order by day", pid)]
         self.sent.clear()
@@ -460,6 +460,109 @@ class Web(unittest.TestCase):
         self.assertEqual(self.post(cia, f"/proposal/{pid}", act="delete").status_code, 403)
         self.post(ake, f"/proposal/{pid}", act="delete")
         self.assertEqual(q("select count(*) from proposals"), [(0,)])
+
+    def balances(self):
+        with web.app.app_context():
+            return web.balances()
+
+    def gear(self, client, name, strung=""):
+        self.post(client, "/me/gear", act="add", name=name, details="x", strung=strung)
+        return q("select max(id) from equipment")[0][0]
+
+    def test_equipment_and_racket_stats(self):
+        ake, bo = self.login("Åke"), self.login("Bo")
+        blue, red = self.gear(ake, "Blue", "2026-01-01"), self.gear(ake, "Red")
+        other = self.gear(bo, "Bo's")
+        self.assertIn("Blue", ake.get("/me").text)
+        self.assertEqual(self.post(bo, "/me/gear", act="retire", id=str(blue)).status_code, 404)    # not his
+        _, m1 = self.finish_match(ake, "Åke", "Bo")                        # Åke wins, no racket chosen yet
+        self.assertEqual(q("select racket1, racket2 from matches where id=?", m1), [(None, other)])   # Bo's only racket
+        self.post(ake, f"/match/{m1}/rackets", racket1=str(blue), racket2=str(other))
+        self.assertEqual(q("select racket1 from matches where id=?", m1), [(blue,)])
+        self.post(ake, f"/match/{m1}/rackets", racket1=str(other), racket2="")       # not Åke's racket: refused
+        self.assertEqual(q("select racket1 from matches where id=?", m1), [(blue,)])
+        self.assertEqual(self.post(self.login("Cia"), f"/match/{m1}/rackets", racket1="").status_code, 403)
+        _, m2 = self.finish_match(ake, "Åke", "Bo")                        # default = last used
+        self.assertEqual(q("select racket1 from matches where id=?", m2), [(blue,)])
+        page = ake.get("/stats").text
+        self.assertIn("Blue", page)
+        self.assertIn("Since strung", page)
+        self.post(ake, "/me/gear", act="delete", id=str(blue))             # used: refused
+        self.assertEqual(q("select count(*) from equipment where id=?", blue), [(1,)])
+        self.post(ake, "/me/gear", act="retire", id=str(blue))
+        _, m3 = self.finish_match(ake, "Åke", "Bo")
+        self.assertEqual(q("select racket1 from matches where id=?", m3), [(red,)])   # last used is retired: the only active one
+        spare = self.gear(ake, "Spare")
+        _, m4 = self.finish_match(ake, "Åke", "Bo")
+        self.assertEqual(q("select racket1 from matches where id=?", m4), [(red,)])   # last used again
+        self.post(ake, "/me/gear", act="delete", id=str(spare))              # never used: can go
+        self.assertEqual(q("select count(*) from equipment where id=?", spare), [(0,)])
+
+    def test_stats_numbers_for_rackets(self):
+        import stats
+        gear = [{"id": 1, "name": "A", "details": "", "strung": "2026-02-01", "retired": 0, "owner": "Åke"}]
+        ms = [{"racket1": 1, "racket2": None, "p1": 1, "p2": 2, "winner": 0, "played": "2026-01-10", "sets": []},
+              {"racket1": 1, "racket2": None, "p1": 1, "p2": 2, "winner": 1, "played": "2026-03-10", "sets": []}]
+        r = stats.rackets(gear, ms)[0]
+        self.assertEqual((r["p"], r["w"], r["l"], r["since_w"], r["since_l"]), (2, 1, 1, 0, 1))
+
+    def test_cant_come_replaces_the_game(self):
+        ake, bo = self.login("Åke"), self.login("Bo")
+        _, mid = self.new(ake, "Åke", "Bo", action="plan", played=self.day(3), time="18:00")
+        self.post(ake, f"/match/{mid}/invite")
+        self.sent.clear()
+        page = ake.get(f"/match/{mid}").text
+        self.assertIn("I can't come", page)
+        form = ake.get(f"/proposal/new?from={mid}&replaces={mid}").text
+        self.assertIn('name="replaces"', form)
+        self.assertEqual(q("select count(*) from matches"), [(1,)])        # nothing changes until it is sent
+        self.post(ake, "/proposal/new", p1=str(self.ids["Åke"]), p2=str(self.ids["Bo"]), best_of="3", games="6",
+                  next_by="loser", remind_days="7", day=[self.day(6)], after=[""], replaces=str(mid))
+        self.assertEqual(q("select count(*) from matches"), [(0,)])        # the old game is gone
+        self.assertEqual(q("select count(*) from proposals"), [(1,)])
+        subjects = [m["Subject"] for m in self.sent]
+        self.assertTrue(any("Cancelled" in x for x in subjects))
+        self.assertTrue(any("Which day works" in x for x in subjects))
+        text = next(m for m in self.sent if "Which day" in m["Subject"]).get_body(("plain",)).get_content()
+        self.assertIn("is cancelled", text)
+        # someone else's game, or a different pair, is never deleted this way
+        _, other = self.new(self.login("Cia"), "Cia", "Bo", action="plan", played=self.day(3))
+        self.post(ake, "/proposal/new", p1=str(self.ids["Åke"]), p2=str(self.ids["Bo"]), best_of="3", games="6",
+                  next_by="loser", remind_days="7", day=[self.day(7)], after=[""], replaces=str(other))
+        self.assertEqual(q("select count(*) from matches"), [(1,)])
+
+    def test_places_cost_and_surface(self):
+        ake, bo, cia = self.login("Åke"), self.login("Bo"), self.login("Cia")
+        self.post(ake, "/places", act="add", name="  Hallen   Syd ")
+        self.post(ake, "/places", act="add", name="hallen syd")            # same name, other case
+        self.assertEqual(q("select name from places"), [("Hallen Syd",)])
+        self.assertIn("Hallen Syd", ake.get("/new").text)
+        pid = q("select id from places")[0][0]
+        self.assertEqual(self.post(ake, "/places", act="delete", id=str(pid)).status_code, 403)
+        _, mid = self.finish_match(ake, "Åke", "Bo", place="Hallen Syd", surface="indoor", kind="league")
+        self.assertEqual(q("select surface, kind from matches where id=?", mid), [("indoor", "league")])
+        self.post(ake, f"/match/{mid}/kind", surface="lava", kind="")      # unknown value: refused
+        self.assertEqual(q("select surface from matches where id=?", mid), [("indoor",)])
+        self.post(ake, f"/match/{mid}/cost", amount="240,50", paid_by=str(self.ids["Åke"]))
+        self.assertEqual(q("select cost, paid_by from matches where id=?", mid), [(24050, self.ids["Åke"])])
+        self.post(ake, f"/match/{mid}/cost", amount="abc", paid_by=str(self.ids["Åke"]))
+        self.assertEqual(q("select cost from matches where id=?", mid), [(24050,)])
+        self.post(ake, f"/match/{mid}/cost", amount="100", paid_by=str(self.ids["Cia"]))   # not a player in it
+        self.assertEqual(q("select cost from matches where id=?", mid), [(24050,)])
+        self.assertEqual(self.post(cia, f"/match/{mid}/cost", amount="1", paid_by=str(self.ids["Åke"])).status_code, 403)
+        self.assertEqual(self.balances(), [("Bo", "Åke", 12025, *sorted((self.ids["Åke"], self.ids["Bo"])), 1)])
+        page = bo.get("/money").text
+        self.assertIn("Bo</b> owes <b>Åke</b> 120.25 kr", page)
+        _, back = self.finish_match(bo, "Åke", "Bo")
+        self.post(bo, f"/match/{back}/cost", amount="100", paid_by=str(self.ids["Bo"]))
+        self.assertEqual(self.balances()[0][2], 12025 - 5000)               # nets out: 120.25 - 50
+        self.assertEqual(self.post(cia, "/money", a=str(self.ids["Åke"]), b=str(self.ids["Bo"])).status_code, 403)
+        self.post(bo, "/money", a=str(self.ids["Åke"]), b=str(self.ids["Bo"]))
+        self.assertEqual(self.balances(), [])
+        stats_page = ake.get("/stats?surface=indoor&kind=league").text
+        self.assertIn("Hallen Syd", stats_page)
+        self.assertNotIn("Hallen Syd", ake.get("/stats?surface=clay").text.split("Places")[-1] if "Places" in ake.get("/stats?surface=clay").text else "")
+        self.assertEqual(ake.get("/stats?surface=junk&kind=junk").status_code, 200)
 
     def test_add_to_calendar(self):
         ake = self.login("Åke")

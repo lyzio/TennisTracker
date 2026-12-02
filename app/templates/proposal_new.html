@@ -3,8 +3,10 @@
 {% block body %}
 <h1>Suggest dates</h1>
 <p class="muted">Suggest days, not times. Add "after" if a day only works later. The other player marks which days work.</p>
+{% if f.get('replaces') %}<p class="note">The planned game is cancelled when you send this, and the other player is told.</p>{% endif %}
 <form method="post">
   <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  {% if f.get('replaces') %}<input type="hidden" name="replaces" value="{{ f.get('replaces') }}">{% endif %}
   <fieldset><legend>Players</legend>
     {% for n in (1, 2) %}
     <label>Player {{ n }} <select name="p{{ n }}" required>

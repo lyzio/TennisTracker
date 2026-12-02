@@ -30,7 +30,8 @@
 {% macro whenfields(f, date) %}
 <label>Date <input type="date" name="played" value="{{ f.get('played', date) }}" required></label>
 <label>Time (optional) <input type="time" name="time" value="{{ f.get('time', '') }}"></label>
-<label>Place <input name="place" value="{{ f.get('place', '') }}" maxlength="80" placeholder="Club, court…"></label>
+<label>Place <input name="place" value="{{ f.get('place', '') }}" maxlength="80" placeholder="Club, court…" list="saved-places" autocomplete="off"></label>
+<datalist id="saved-places">{% for n in saved_places() %}<option value="{{ n }}">{% endfor %}</datalist>
 <label>Note <input name="note" value="{{ f.get('note', '') }}" maxlength="200" placeholder="Balls, weather…"></label>
 {% endmacro %}
 
@@ -60,4 +61,13 @@
   {% for k, t in REMIND_DAYS.items() %}<option value="{{ k }}" {{ 'selected' if f.get('remind_days', '7') == k|string }}>{{ t }}</option>{% endfor %}
 </select></label>
 <p class="muted">The result is mailed to both players. The reminder, "Don't forget to book the next tennis match", goes to the one who books.</p>
+{% endmacro %}
+
+{% macro kindfields(f) %}
+<label>Surface <select name="surface">
+  {% for k, t in SURFACES.items() %}<option value="{{ k }}" {{ 'selected' if f.get('surface', '') == k }}>{{ t }}</option>{% endfor %}
+</select></label>
+<label>Match type <select name="kind">
+  {% for k, t in KINDS.items() %}<option value="{{ k }}" {{ 'selected' if f.get('kind', '') == k }}>{{ t }}</option>{% endfor %}
+</select></label>
 {% endmacro %}

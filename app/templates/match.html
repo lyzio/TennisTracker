@@ -1,7 +1,7 @@
 {% extends "base.html" %}
-{% from "_macros.html" import nextfields %}
+{% from "_macros.html" import nextfields, kindfields %}
 {% block body %}
-<p class="muted">{{ m.played }}{{ ' ' ~ m.time if m.time }}{{ ' · ' ~ m.place if m.place }} · {{ 'One set' if m.best_of == 1 else 'Best of %d' % m.best_of }} · sets to {{ m.games }}{{ ' · match tie-break' if m.mtb }}{{ ' · no-ad' if m.noad }}</p>
+<p class="muted">{{ m.played }}{{ ' ' ~ m.time if m.time }}{{ ' · ' ~ m.place if m.place }} · {{ 'One set' if m.best_of == 1 else 'Best of %d' % m.best_of }} · sets to {{ m.games }}{{ ' · match tie-break' if m.mtb }}{{ ' · no-ad' if m.noad }}{{ ' · ' ~ SURFACES[m.surface] if m.surface }}{{ ' · ' ~ KINDS[m.kind] if m.kind }}</p>
 {% if m.note %}<p>{{ m.note }}</p>{% endif %}
 
 {% if m.planned %}
@@ -27,6 +27,7 @@
   <button class="primary">Start live scoring</button>
 </form>
 <a class="button" href="{{ url_for('edit_match', mid=m.id) }}">Enter the result</a>
+<a class="button" href="{{ url_for('proposal_new', **{'from': m.id, 'replaces': m.id}) }}">I can't come: suggest new days</a>
 <a class="button" href="{{ url_for('plan_match', mid=m.id) }}">Change or cancel</a>
 {% endif %}
 <a class="button" href="{{ url_for('match_calendar', mid=m.id) }}">Add to calendar</a>
@@ -122,6 +123,43 @@
   <label>Link <input type="url" name="url" required maxlength="500" placeholder="https://…"></label>
   <label>Title (optional) <input name="label" maxlength="60" placeholder="Second set"></label>
   <button class="primary">Add link</button>
+</form>
+</details>
+{% endif %}
+<h2>Details</h2>
+<p class="muted">
+  {% for pid, name, key in [(m.p1, m.names[0], 'racket1'), (m.p2, m.names[1], 'racket2')] %}
+  {{ name }}: {{ racket_names.get(m[key], 'no racket chosen') }}<br>
+  {% endfor %}
+  {% if owes %}{{ owes }}{% else %}No court cost entered.{% endif %}
+</p>
+{% if can_edit(m) %}
+<details><summary>Rackets, surface, court cost</summary>
+<form method="post" action="{{ url_for('set_rackets', mid=m.id) }}">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  {% for pid, name, key in [(m.p1, m.names[0], 'racket1'), (m.p2, m.names[1], 'racket2')] %}
+  <label>{{ name }}'s racket <select name="{{ key }}">
+    <option value="">None chosen</option>
+    {% for r in gear[pid] if not r.retired or r.id == m[key] %}<option value="{{ r.id }}" {{ 'selected' if m[key] == r.id }}>{{ r.name }}{{ ' (retired)' if r.retired }}</option>{% endfor %}
+  </select></label>
+  {% endfor %}
+  <button>Save rackets</button>
+  <p class="muted">Players add rackets under Me.</p>
+</form>
+<form method="post" action="{{ url_for('set_kind', mid=m.id) }}">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  {{ kindfields({'surface': m.surface, 'kind': m.kind}) }}
+  <button>Save surface and type</button>
+</form>
+<form method="post" action="{{ url_for('set_cost', mid=m.id) }}">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <label>Court cost <input name="amount" inputmode="decimal" value="{{ (m.cost / 100)|round(2)|string|replace('.0', '') if m.cost else '' }}" placeholder="e.g. 240"></label>
+  <label>Paid by <select name="paid_by">
+    <option value="">Choose…</option>
+    {% for pid, name in [(m.p1, m.names[0]), (m.p2, m.names[1])] %}<option value="{{ pid }}" {{ 'selected' if m.paid_by == pid }}>{{ name }}</option>{% endfor %}
+  </select></label>
+  <button>Save cost</button>
+  <p class="muted">Split in half. Leave the amount empty to remove it. See <a href="{{ url_for('money_page') }}">who owes whom</a>.</p>
 </form>
 </details>
 {% endif %}

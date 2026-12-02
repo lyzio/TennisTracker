@@ -4,16 +4,18 @@
 <h1>Statistics</h1>
 {% if not table %}<p class="muted">Statistics appear after the first finished match.</p>{% else %}
 
-{% if years|length > 1 %}
 <form method="get" class="row">
   {% if a is not none %}<input type="hidden" name="a" value="{{ a }}">{% endif %}{% if b is not none %}<input type="hidden" name="b" value="{{ b }}">{% endif %}
-  <select name="year" aria-label="Season">
+  {% if years|length > 1 %}<select name="year" aria-label="Season">
     <option value="">All seasons</option>
     {% for y in years %}<option value="{{ y }}" {{ 'selected' if y == year }}>{{ y }}</option>{% endfor %}
-  </select>
+  </select>{% endif %}
+  <select name="surface" aria-label="Surface"><option value="">Any surface</option>
+    {% for k, t in SURFACES.items() if k %}<option value="{{ k }}" {{ 'selected' if k == surface }}>{{ t }}</option>{% endfor %}</select>
+  <select name="kind" aria-label="Match type"><option value="">Any type</option>
+    {% for k, t in KINDS.items() if k %}<option value="{{ k }}" {{ 'selected' if k == kind }}>{{ t }}</option>{% endfor %}</select>
   <button>Show</button>
 </form>
-{% endif %}
 <h2>Head-to-head{{ ' ' ~ year if year }}</h2>
 <form method="get" class="row">
   {% for key, cur in [('a', a), ('b', b)] %}
@@ -58,6 +60,28 @@
       <td>{{ r.gw }}-{{ r.gl }}</td><td>{{ r.tbw }}-{{ r.tbl }}</td><td>{{ r.streak }}</td><td>{{ r.last5|join(' ') }}</td></tr>
   {% endfor %}
 </table></div>
+
+{% if rackets %}
+<h2>Rackets</h2>
+<div class="scroll"><table>
+  <tr><th>Racket</th><th>Matches</th><th>W-L</th><th>Win %</th><th>Games</th><th>Serve pts</th><th>Since strung</th></tr>
+  {% for r in rackets %}
+  <tr><td class="name">{{ r.name }}<br><small class="muted">{{ r.owner }}{{ ' · retired' if r.retired }}{{ ' · strung ' ~ r.strung if r.strung }}</small></td>
+      <td>{{ r.p }}</td><td>{{ r.w }}-{{ r.l }}</td><td>{{ r.pct }}%{% if r.p < 5 %} <small class="muted">few</small>{% endif %}</td>
+      <td>{{ r.gw }}-{{ r.gl }}</td><td>{% if r.spp is not none %}{{ r.spp }}%{% else %}–{% endif %}</td>
+      <td>{% if r.strung %}{{ r.since_w }}-{{ r.since_l }}{% else %}–{% endif %}</td></tr>
+  {% endfor %}
+</table></div>
+<p class="muted">With few matches the percentages say little. Serve points count point-by-point matches only.</p>
+{% endif %}
+{% if courts %}
+<h2>Places</h2>
+<div class="scroll"><table>
+  <tr><th>Place</th><th>Matches</th><th>Last</th><th>Wins</th></tr>
+  {% for c in courts %}<tr><td class="name">{{ c.place }}</td><td>{{ c.n }}</td><td>{{ c.last }}</td><td>{{ c.wins }}</td></tr>{% endfor %}
+</table></div>
+{% endif %}
+<p><a href="{{ url_for('places') }}">Saved places</a> · <a href="{{ url_for('money_page') }}">Court costs</a></p>
 
 <h2>Who beats whom</h2>
 <p class="muted">Matches won-lost for the player on the left. Tap a cell for details.</p>

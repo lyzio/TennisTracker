@@ -33,6 +33,9 @@ NEXT_BY = {"loser": "The loser books the next game", "winner": "The winner books
            "alternate": "Take turns: whoever did not book this game", "nobody": "Nobody (no reminder)"}
 REMIND_DAYS = {0: "Never", 3: "After 3 days", 7: "After 7 days", 14: "After 14 days"}
 MAX_DATES = 12
+SURFACES = {"": "Not set", "clay": "Clay", "hard": "Hard court", "indoor": "Indoor hall", "grass": "Grass", "other": "Other"}
+KINDS = {"": "Not set", "friendly": "Friendly", "league": "League / tournament"}
+CURRENCY = os.environ.get("CURRENCY", "kr").strip()[:5]
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS players (
@@ -60,6 +63,13 @@ CREATE TABLE IF NOT EXISTS invites (
   player_id INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
   nonce TEXT NOT NULL, answer TEXT NOT NULL DEFAULT '', sent REAL NOT NULL,
   UNIQUE (match_id, player_id));
+CREATE TABLE IF NOT EXISTS equipment (
+  id INTEGER PRIMARY KEY,
+  player_id INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, details TEXT NOT NULL DEFAULT '', strung TEXT NOT NULL DEFAULT '',
+  retired INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS places (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE);
 CREATE TABLE IF NOT EXISTS proposals (
   id INTEGER PRIMARY KEY,
   p1 INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
@@ -89,7 +99,10 @@ ADDED = {
                 "next_by": "TEXT NOT NULL DEFAULT 'loser'", "remind_days": "INTEGER NOT NULL DEFAULT 7",
                 "finished_at": "REAL NOT NULL DEFAULT 0", "result_sent": "REAL NOT NULL DEFAULT 0",
                 "remind_at": "REAL NOT NULL DEFAULT 0", "reminded": "INTEGER NOT NULL DEFAULT 0",
-                "day_reminded": "INTEGER NOT NULL DEFAULT 0"},
+                "day_reminded": "INTEGER NOT NULL DEFAULT 0",
+                "racket1": "INTEGER", "racket2": "INTEGER", "cost": "INTEGER NOT NULL DEFAULT 0",
+                "paid_by": "INTEGER", "settled": "INTEGER NOT NULL DEFAULT 0",
+                "surface": "TEXT NOT NULL DEFAULT ''", "kind": "TEXT NOT NULL DEFAULT ''"},
     "players": {"email": "TEXT NOT NULL DEFAULT ''", "pin_hash": "TEXT NOT NULL DEFAULT ''",
                 "session_key": "TEXT NOT NULL DEFAULT ''", "token_hash": "TEXT NOT NULL DEFAULT ''",
                 "token_expires": "REAL NOT NULL DEFAULT 0",
@@ -178,8 +191,18 @@ def can_edit(m):
     return g.admin or (g.player is not None and g.player["id"] in (m["p1"], m["p2"]))
 
 
+def money(cents):
+    whole, rest = divmod(abs(int(cents)), 100)
+    return f"{whole}" + (f".{rest:02d}" if rest else "") + f" {CURRENCY}"
+
+
+def saved_places():
+    return [r["name"] for r in db().execute("SELECT name FROM places ORDER BY name")]
+
+
 app.jinja_env.globals.update(csrf_token=csrf_token, can_edit=can_edit, mail_enabled=mail.enabled,
-                             NEXT_BY=NEXT_BY, REMIND_DAYS=REMIND_DAYS)
+                             NEXT_BY=NEXT_BY, REMIND_DAYS=REMIND_DAYS, SURFACES=SURFACES, KINDS=KINDS,
+                             money=money, saved_places=saved_places)
 
 
 def safe_next(path):
@@ -404,7 +427,58 @@ def me():
                     log_in_player(p["id"], set_player_pin(p["id"], pin))
                 flash("Saved.")
         return redirect(url_for("me"))
-    return render_template("me.html", p=p)
+    gear = db().execute("SELECT e.*, (SELECT COUNT(*) FROM matches m WHERE (m.p1=e.player_id AND m.racket1=e.id)"
+                        " OR (m.p2=e.player_id AND m.racket2=e.id)) AS used FROM equipment e WHERE player_id=?"
+                        " ORDER BY retired, name", (p["id"],)).fetchall()
+    return render_template("me.html", p=p, gear=gear, today=dt.date.today().isoformat())
+
+
+@app.post("/me/gear")
+def gear_action():
+    if g.player is None:
+        abort(403)
+    f, me_id = request.form, g.player["id"]
+    act = f.get("act")
+    row = None
+    if f.get("id", "").isdigit():
+        row = db().execute("SELECT * FROM equipment WHERE id=? AND player_id=?", (int(f["id"]), me_id)).fetchone()
+    name, details = " ".join(f.get("name", "").split())[:40], " ".join(f.get("details", "").split())[:100]
+    strung = f.get("strung", "").strip()
+    try:
+        if strung:
+            strung = dt.date.fromisoformat(strung).isoformat()
+    except ValueError:
+        flash("Check the date.")
+        return redirect(url_for("me"))
+    if act in ("add", "save") and not name:
+        flash("Give the racket a name.")
+    elif act == "add":
+        if db().execute("SELECT COUNT(*) FROM equipment WHERE player_id=?", (me_id,)).fetchone()[0] >= 30:
+            flash("That is enough rackets. Delete or retire some first.")
+        else:
+            with db():
+                db().execute("INSERT INTO equipment(player_id,name,details,strung,created) VALUES (?,?,?,?,?)",
+                             (me_id, name, details, strung, time.time()))
+            flash("Added.")
+    elif row is None:
+        abort(404)
+    elif act == "save":
+        with db():
+            db().execute("UPDATE equipment SET name=?, details=?, strung=? WHERE id=?", (name, details, strung, row["id"]))
+        flash("Saved.")
+    elif act in ("retire", "restore"):
+        with db():
+            db().execute("UPDATE equipment SET retired=? WHERE id=?", (int(act == "retire"), row["id"]))
+    elif act == "delete":
+        used = db().execute("SELECT 1 FROM matches WHERE (p1=? AND racket1=?) OR (p2=? AND racket2=?)",
+                            (me_id, row["id"], me_id, row["id"])).fetchone()
+        if used:
+            flash("That racket is used in matches. Retire it instead.")
+        else:
+            with db():
+                db().execute("DELETE FROM equipment WHERE id=?", (row["id"],))
+            flash("Deleted.")
+    return redirect(url_for("me"))
 
 
 # ---------- admin ----------
@@ -602,6 +676,36 @@ def next_planner(m):
     return 1 - m["winner"]          # the loser, also when nobody is known to have booked
 
 
+def read_kind(f):
+    surface, kind = f.get("surface", ""), f.get("kind", "")
+    if surface not in SURFACES or kind not in KINDS:
+        raise ValueError("Unknown surface or match type.")
+    return surface, kind
+
+
+def default_racket(pid):
+    """The racket a player used last, or their only active racket."""
+    active = {r["id"] for r in db().execute("SELECT id FROM equipment WHERE player_id=? AND retired=0", (pid,))}
+    for r in db().execute("SELECT CASE WHEN p1=? THEN racket1 ELSE racket2 END AS r FROM matches"
+                          " WHERE (p1=? AND racket1 IS NOT NULL) OR (p2=? AND racket2 IS NOT NULL) ORDER BY id DESC",
+                          (pid, pid, pid)):
+        if r["r"] in active:
+            return r["r"]
+        break                      # the last one used is retired: do not go further back
+    return next(iter(active)) if len(active) == 1 else None
+
+
+def read_money(text):
+    """'150' or '150,50' -> cents. Raises ValueError."""
+    try:
+        cents = round(float(text.strip().replace(",", ".").replace(" ", "")) * 100)
+    except ValueError:
+        raise ValueError("Check the amount.")
+    if not 0 <= cents <= 10_000_000:
+        raise ValueError("Check the amount.")
+    return cents
+
+
 def read_when(f):
     """(date, time, place, note) from a form."""
     try:
@@ -664,6 +768,7 @@ def new_match():
             fmt = read_format(f)
             played, clock, place, note = read_when(f)
             next_by, remind_days = read_next(f)
+            surface, kind = read_kind(f)
             action = f.get("action")
             if action not in ("live", "result", "plan"):
                 action = "live"
@@ -674,13 +779,14 @@ def new_match():
             with db():
                 mid = db().execute(
                     "INSERT INTO matches(p1,p2,played,time,place,note,best_of,games,noad,mtb,first_server,"
-                    "sets,winner,live,planned,next_by,remind_days,booked_by,finished_at)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "sets,winner,live,planned,next_by,remind_days,booked_by,finished_at,surface,kind,racket1,racket2)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (p1, p2, played, clock, place, note, fmt["best_of"], fmt["games"], fmt["noad"], fmt["mtb"],
                      int(f.get("server") == "1"), json.dumps(sets), winner,
                      int(action == "live"), int(action == "plan"), next_by, remind_days,
                      g.player["id"] if g.player and g.player["id"] in (p1, p2) else None,
-                     time.time() if winner is not None else 0)).lastrowid
+                     time.time() if winner is not None else 0, surface, kind,
+                     default_racket(p1), default_racket(p2))).lastrowid
             return redirect(url_for("match", mid=mid))
     defaults = request.args if request.args else ({"p1": str(g.player["id"])} if g.player else {})
     return render_template("new.html", players=players(), today=dt.date.today().isoformat(),
@@ -698,8 +804,76 @@ def match(mid):
     planner = None if side is None else m["names"][side]
     rematch = {"p1": m["p1"], "p2": m["p2"], "best_of": m["best_of"], "games": m["games"], "next_by": m["next_by"],
                "remind_days": m["remind_days"], **{k: "on" for k in ("noad", "mtb") if m[k]}}
+    gear = {}
+    for pid in (m["p1"], m["p2"]):
+        gear[pid] = db().execute("SELECT * FROM equipment WHERE player_id=? ORDER BY retired, name", (pid,)).fetchall()
+    names = {r["id"]: r["name"] for rows in gear.values() for r in rows}
     return render_template("match.html", m=m, st=state, short=short_names(m["names"]), links=links,
-                           max_links=MAX_LINKS, invites=invites, planner=planner, rematch=rematch)
+                           max_links=MAX_LINKS, invites=invites, planner=planner, rematch=rematch,
+                           gear=gear, racket_names=names, owes=cost_line(m))
+
+
+def cost_line(m):
+    """Plain-words line about the court cost, or None."""
+    if not m["cost"] or m["paid_by"] not in (m["p1"], m["p2"]):
+        return None
+    payer, other = (0, 1) if m["paid_by"] == m["p1"] else (1, 0)
+    return f"{m['names'][payer]} paid {money(m['cost'])}. {m['names'][other]} owes {money(m['cost'] - m['cost'] // 2)}" \
+           + (" (settled)." if m["settled"] else ".")
+
+
+@app.post("/match/<int:mid>/rackets")
+def set_rackets(mid):
+    m = get_match(mid, edit=True)
+    chosen = []
+    for key, owner in (("racket1", m["p1"]), ("racket2", m["p2"])):
+        v = request.form.get(key, "")
+        if v == "":
+            chosen.append(None)
+        elif v.isdigit() and db().execute("SELECT 1 FROM equipment WHERE id=? AND player_id=?", (int(v), owner)).fetchone():
+            chosen.append(int(v))
+        else:
+            flash("Choose a racket that belongs to that player.")
+            return redirect(url_for("match", mid=mid))
+    with db():
+        db().execute("UPDATE matches SET racket1=?, racket2=? WHERE id=?", (*chosen, mid))
+    flash("Saved.")
+    return redirect(url_for("match", mid=mid))
+
+
+@app.post("/match/<int:mid>/kind")
+def set_kind(mid):
+    get_match(mid, edit=True)
+    try:
+        surface, kind = read_kind(request.form)
+    except ValueError as e:
+        flash(str(e))
+    else:
+        with db():
+            db().execute("UPDATE matches SET surface=?, kind=? WHERE id=?", (surface, kind, mid))
+        flash("Saved.")
+    return redirect(url_for("match", mid=mid))
+
+
+@app.post("/match/<int:mid>/cost")
+def set_cost(mid):
+    m = get_match(mid, edit=True)
+    f = request.form
+    try:
+        if f.get("amount", "").strip() == "":
+            cents, payer = 0, None
+        else:
+            cents = read_money(f["amount"])
+            payer = int(f.get("paid_by", "")) if f.get("paid_by", "").isdigit() else None
+            if payer not in (m["p1"], m["p2"]):
+                raise ValueError("Choose who paid.")
+    except ValueError as e:
+        flash(str(e))
+    else:
+        with db():
+            db().execute("UPDATE matches SET cost=?, paid_by=?, settled=0 WHERE id=?", (cents, payer, mid))
+        flash("Saved.")
+    return redirect(url_for("match", mid=mid))
 
 
 @app.post("/match/<int:mid>/next")
@@ -871,15 +1045,19 @@ def delete_match(mid):
     if not request.form.get("sure"):
         flash("Tick the box to confirm.")
         return redirect(url_for("plan_match" if m["planned"] else "edit_match", mid=mid))
-    messages = []
-    if m["planned"] and mail.enabled():
-        messages = [invite_mail(m, i, "cancelled") for i in invitees(mid)]
+    cancel_planned(mid)
+    flash("Match deleted.")
+    return redirect(url_for("index"))
+
+
+def cancel_planned(mid):
+    """Delete a match; if it was a planned one, tell everyone who was invited."""
+    m = get_match(mid)
+    messages = [invite_mail(m, i, "cancelled") for i in invitees(mid)] if m["planned"] and mail.enabled() else []
     with db():
         db().execute("DELETE FROM matches WHERE id=?", (mid,))
-    flash("Match deleted.")
     if messages:
         report(mail.send(messages), len(messages), "Cancellation")
-    return redirect(url_for("index"))
 
 
 # ---------- invitations ----------
@@ -1011,8 +1189,13 @@ def stats_page():
     names, everything = players(), stats.attach_detail(finished())
     years = sorted({m["played"][:4] for m in everything}, reverse=True)
     year = request.args.get("year", "")
-    ms = [m for m in everything if m["played"][:4] == year] if year in years else everything
     year = year if year in years else ""
+    surface = request.args.get("surface", "")
+    surface = surface if surface in SURFACES else ""
+    kind = request.args.get("kind", "")
+    kind = kind if kind in KINDS else ""
+    ms = [m for m in everything if (not year or m["played"][:4] == year) and (not surface or m["surface"] == surface)
+          and (not kind or m["kind"] == kind)]
     table = stats.leaderboard(names, ms)
     ids = [r["id"] for r in table]
     a = request.args.get("a", type=int)
@@ -1024,8 +1207,83 @@ def stats_page():
         h2h = {"names": [names[a], names[b]], "a": ra, "b": rb, "matches": mine[::-1],
                "detail": bool(ra["dm"]), "chart": stats.chart(series) if len(series) > 2 else None,
                "total": series[-1]}
+    gear = [dict(r, owner=names.get(r["player_id"], "?")) for r in db().execute("SELECT * FROM equipment")]
+    racket_rows = [r for r in stats.rackets(gear, ms) if r["p"]]
     return render_template("stats.html", table=table, ids=ids, names=names, grid=stats.matrix(ids, ms),
-                           h2h=h2h, a=a, b=b, years=years, year=year)
+                           h2h=h2h, a=a, b=b, years=years, year=year, surface=surface, kind=kind,
+                           rackets=racket_rows, courts=court_rows(ms))
+
+
+def court_rows(ms):
+    """Finished matches per place (spelled any way): count, last date, who won how often."""
+    names, rows = players(), {}
+    for m in ms:
+        key = m["place"].strip().casefold()
+        if not key:
+            continue
+        r = rows.setdefault(key, {"place": m["place"].strip(), "n": 0, "last": "", "wins": {}})
+        r["n"] += 1
+        r["last"] = max(r["last"], m["played"])
+        w = m["p1"] if m["winner"] == 0 else m["p2"]
+        r["wins"][names[w]] = r["wins"].get(names[w], 0) + 1
+    out = sorted(rows.values(), key=lambda r: (-r["n"], r["place"].casefold()))
+    for r in out:
+        r["wins"] = ", ".join(f"{n} {c}" for n, c in sorted(r["wins"].items(), key=lambda x: (-x[1], x[0])))
+    return out[:12]
+
+
+# ---------- places ----------
+@app.route("/places", methods=["GET", "POST"])
+def places():
+    if request.method == "POST":
+        act, name = request.form.get("act"), " ".join(request.form.get("name", "").split())[:60]
+        if act == "add" and name:
+            with db():
+                db().execute("INSERT OR IGNORE INTO places(name) VALUES (?)", (name,))
+            flash("Saved.")
+        elif act == "delete" and g.admin:
+            with db():
+                db().execute("DELETE FROM places WHERE id=?", (request.form.get("id", type=int),))
+        elif act == "delete":
+            abort(403)
+        return redirect(url_for("places"))
+    saved = db().execute("SELECT * FROM places ORDER BY name").fetchall()
+    known = {r["name"].casefold() for r in saved}
+    used = sorted({m["place"].strip() for m in all_matches() if m["place"].strip()
+                   and m["place"].strip().casefold() not in known}, key=str.casefold)
+    return render_template("places.html", saved=saved, used=used)
+
+
+# ---------- court cost ----------
+def balances():
+    """[(debtor_name, creditor_name, owed_cents, a, b, n)] for matches whose cost is not settled."""
+    names, net, count = players(), {}, {}
+    for m in db().execute("SELECT * FROM matches WHERE cost>0 AND settled=0 AND paid_by IN (p1,p2)"):
+        other = m["p2"] if m["paid_by"] == m["p1"] else m["p1"]
+        a, b = sorted((m["paid_by"], other))
+        owed = m["cost"] - m["cost"] // 2                # what the other one owes the payer
+        net[(a, b)] = net.get((a, b), 0) + (owed if m["paid_by"] == a else -owed)
+        count[(a, b)] = count.get((a, b), 0) + 1
+    out = []
+    for (a, b), cents in net.items():
+        if cents:
+            debtor, creditor = (b, a) if cents > 0 else (a, b)
+            out.append((names[debtor], names[creditor], abs(cents), a, b, count[(a, b)]))
+    return out
+
+
+@app.route("/money", methods=["GET", "POST"])
+def money_page():
+    if request.method == "POST":
+        a, b = request.form.get("a", type=int), request.form.get("b", type=int)
+        if not (g.admin or (g.player and g.player["id"] in (a, b))):
+            abort(403)
+        with db():
+            db().execute("UPDATE matches SET settled=1 WHERE cost>0 AND settled=0 AND"
+                         " ((p1=? AND p2=?) OR (p1=? AND p2=?))", (a, b, b, a))
+        flash("Marked as settled.")
+        return redirect(url_for("money_page"))
+    return render_template("money.html", rows=balances())
 
 
 @app.route("/rules")
@@ -1210,7 +1468,7 @@ def read_dates(f):
     return out
 
 
-def proposal_mail(prop, rec, kind, extra=None):
+def proposal_mail(prop, rec, kind, extra=None, replaced=None):
     names = prop["names"]
     link = f"{mail.PUBLIC_URL}/p/{prop_token(prop['id'], rec['id'])}"
     days = [d for d in prop["dates"]]
@@ -1220,7 +1478,10 @@ def proposal_mail(prop, rec, kind, extra=None):
     if kind == "new":
         subject, title = f"Which day works? {names[0]} - {names[1]}", "Which day works for you?"
         intro = [f"Hi {display(rec)}, {extra} suggests these days for a game of tennis. Tell us which ones work."]
-        text = "Suggested days:\n" + "\n".join(f"  {a}, {b}" for a, b in listing) + f"\n\nAnswer here:\n{link}\n"
+        if replaced:
+            intro.insert(0, f"{extra} cannot come on {nice_date(replaced)}, so that game is cancelled.")
+        text = ("\n".join(intro) + "\n\nSuggested days:\n" + "\n".join(f"  {a}, {b}" for a, b in listing)
+                + f"\n\nAnswer here:\n{link}\n")
         details, button = listing, ("Answer", link)
     else:
         good = [d for d in days if d["works"]]
@@ -1232,7 +1493,7 @@ def proposal_mail(prop, rec, kind, extra=None):
         text = ("\n".join(intro) + "\n\n" + "\n".join(f"  {a}: {b}" for a, b in details)
                 + f"\n\nOpen it here:\n{link}\n")
         button = ("Open", link)
-    return mail.message(rec["email"], subject, f"Hi {display(rec)},\n\n" + text,
+    return mail.message(rec["email"], subject, text if kind == "new" else f"Hi {display(rec)},\n\n" + text,
                         html=designed(title=title, intro=intro, players=names, details=details, button=button))
 
 
@@ -1270,18 +1531,25 @@ def proposal_new():
                         db().execute("INSERT INTO proposal_answers(date_id,player_id,ok,after) VALUES (?,?,1,?)",
                                      (did, me, after))
             prop = load_proposal(pid)
+            replaced = None
+            old = db().execute("SELECT * FROM matches WHERE id=? AND planned=1", (f.get("replaces", type=int),)).fetchone() \
+                if f.get("replaces", "").isdigit() else None
+            if old and {old["p1"], old["p2"]} == {p1, p2} and can_edit(old):
+                replaced = old["played"]
+                cancel_planned(old["id"])
             if mail.enabled():
                 recs = db().execute("SELECT * FROM players WHERE id IN (?,?) AND id<>? AND email<>''",
                                     (p1, p2, me)).fetchall()
                 who = display(g.player) if g.player else "The admin"
                 if recs:
-                    report(mail.send([proposal_mail(prop, r, "new", who) for r in recs]), len(recs), "The suggestion")
+                    report(mail.send([proposal_mail(prop, r, "new", who, replaced) for r in recs]), len(recs), "The suggestion")
             return redirect(url_for("proposal_view", pid=pid))
     else:
         if f.get("from"):
             src = get_match(int(f["from"])) if f["from"].isdigit() else abort(404)
             f = {"p1": str(src["p1"]), "p2": str(src["p2"]), "best_of": str(src["best_of"]), "games": str(src["games"]),
                  "next_by": src["next_by"], "remind_days": str(src["remind_days"]),
+                 **({"replaces": str(src["id"])} if src["planned"] and f.get("replaces") == str(src["id"]) else {}),
                  **{k: "on" for k in ("noad", "mtb") if src[k]}}
         elif g.player:
             f = {"p1": str(g.player["id"])}
@@ -1339,9 +1607,10 @@ def book_proposal(prop, who, form):
     with db():
         mid = db().execute(
             "INSERT INTO matches(p1,p2,played,time,place,note,best_of,games,noad,mtb,first_server,sets,winner,live,planned,"
-            "next_by,remind_days,booked_by) VALUES (?,?,?,?,?,?,?,?,?,?,0,'[]',NULL,0,1,?,?,?)",
+            "next_by,remind_days,booked_by,racket1,racket2) VALUES (?,?,?,?,?,?,?,?,?,?,0,'[]',NULL,0,1,?,?,?,?,?)",
             (prop["p1"], prop["p2"], played, clock, place, note, prop["best_of"], prop["games"], prop["noad"],
-             prop["mtb"], prop["next_by"], prop["remind_days"], who or None)).lastrowid
+             prop["mtb"], prop["next_by"], prop["remind_days"], who or None,
+             default_racket(prop["p1"]), default_racket(prop["p2"]))).lastrowid
         db().execute("UPDATE proposals SET match_id=? WHERE id=?", (mid, prop["id"]))
     if mail.enabled() and who:
         send_invites(mid, sender=who)

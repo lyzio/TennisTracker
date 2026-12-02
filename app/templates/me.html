@@ -13,4 +13,27 @@
   <button class="primary">Save</button>
 </form>
 <p class="muted">Only the admin can change your nickname.</p>
+
+<h2>My equipment</h2>
+<p class="muted">Rackets are chosen per match. Statistics show how each one does, so note when you restring it.</p>
+{% for r in gear %}
+<form method="post" action="{{ url_for('gear_action') }}" class="card">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ r.id }}">
+  <label>Name <input name="name" value="{{ r.name }}" maxlength="40" required></label>
+  <label>Details <input name="details" value="{{ r.details }}" maxlength="100" placeholder="Brand, weight, strings, tension"></label>
+  <label>Strung <input type="date" name="strung" value="{{ r.strung }}" max="{{ today }}"></label>
+  <p class="muted">{{ r.used }} match{{ '' if r.used == 1 else 'es' }}{{ ' · retired' if r.retired }}</p>
+  <button class="primary" name="act" value="save">Save</button>
+  {% if r.retired %}<button name="act" value="restore">Use again</button>{% else %}<button name="act" value="retire">Retire</button>{% endif %}
+  {% if not r.used %}<button class="danger" name="act" value="delete">Delete</button>{% endif %}
+</form>
+{% else %}<p class="muted">No rackets yet.</p>{% endfor %}
+<details {{ 'open' if not gear }}><summary>Add a racket</summary>
+<form method="post" action="{{ url_for('gear_action') }}">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <label>Name <input name="name" maxlength="40" required placeholder="Blue Babolat"></label>
+  <label>Details <input name="details" maxlength="100" placeholder="Brand, weight, strings, tension"></label>
+  <label>Strung <input type="date" name="strung" max="{{ today }}"></label>
+  <button class="primary" name="act" value="add">Add</button>
+</form></details>
 {% endblock %}

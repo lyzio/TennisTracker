@@ -114,3 +114,24 @@ def chart(series, width=320, height=120, pad=14):
         return f"{pad + (width - 2 * pad) * (i / n if n else 0):.1f},{height - pad - (height - 2 * pad) * v / top:.1f}"
 
     return [" ".join(xy(i, pt[k]) for i, pt in enumerate(series)) for k in (0, 1)]
+
+
+def rackets(gear, matches):
+    """One row per racket: results with it, and since it was last strung. `gear` rows need
+    id, name, details, strung (ISO date or ''), retired and owner."""
+    rows = {g["id"]: dict(empty(), since_w=0, since_l=0) for g in gear}
+    for m in matches:
+        for side, key in ((0, "racket1"), (1, "racket2")):
+            row = rows.get(m.get(key))
+            if row is None:
+                continue
+            add(row, m, side)
+    for g in gear:
+        row = rows[g["id"]]
+        for m in matches:
+            for side, key in ((0, "racket1"), (1, "racket2")):
+                if m.get(key) == g["id"] and g["strung"] and m["played"] >= g["strung"]:
+                    row["since_w" if m["winner"] == side else "since_l"] += 1
+    out = [dict(finish(rows[g["id"]]), **{k: g[k] for k in ("id", "name", "details", "strung", "retired", "owner")})
+           for g in gear]
+    return sorted(out, key=lambda r: (-r["p"], r["owner"].lower(), r["name"].lower()))
