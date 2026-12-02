@@ -18,6 +18,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 import scoring
 import auth
 import mail
+import card
 import offsite
 import photos
 import push
@@ -1048,6 +1049,19 @@ def add_photo(mid):
         notify([p for p in (m["p1"], m["p2"]) if p != g.player["id"]], "comment",
                f"New picture: {m['names'][0]} - {m['names'][1]}", f"{display(g.player)} added a picture.", f"/match/{mid}#social")
     return redirect(url_for("match", mid=mid) + "#social")
+
+
+@app.get("/match/<int:mid>/card.png")
+def result_card(mid):
+    """The result as a square picture for a chat."""
+    m = finished_match(mid)
+    everything = finished()
+    earned = stats.badges(m, everything)
+    lines = [f"{stats.BADGES[k][1]}: {m['names'][side]}" for side in (0, 1) for k in earned[side]]
+    host = urlsplit(mail.PUBLIC_URL).hostname or ""
+    png = card.result_card(m, lines, host)
+    return Response(png, mimetype="image/png",
+                    headers={"Content-Disposition": f'inline; filename="tennis-{m["played"]}.png"'})
 
 
 @app.get("/match/<int:mid>/photo/<int:pid>")

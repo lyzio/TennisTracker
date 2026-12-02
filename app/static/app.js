@@ -95,3 +95,17 @@ document.querySelectorAll("form[data-photo]").forEach((form) => {
     }
   });
 });
+
+// "Share the result as a picture": the phone's share sheet when it can share files, otherwise a normal download.
+document.querySelectorAll("a[data-share]").forEach((link) => {
+  link.addEventListener("click", async (e) => {
+    if (!navigator.canShare || !window.fetch) return;
+    try {
+      const blob = await (await fetch(link.href)).blob();
+      const file = new File([blob], link.dataset.share, { type: "image/png" });
+      if (!navigator.canShare({ files: [file] })) return;
+      e.preventDefault();
+      await navigator.share({ files: [file] });
+    } catch (err) { /* cancelled or not possible: the link works as a download */ }
+  });
+});

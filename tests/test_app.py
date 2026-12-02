@@ -928,6 +928,19 @@ class Web(unittest.TestCase):
         self.assertEqual(q("select cal_token from players where name='Åke'"), [("",)])
         self.post(ake, f"/match/{mid}/delete", sure="1")
 
+    def test_result_card_picture(self):
+        ake, cia = self.login("Åke"), self.login("Cia")
+        _, mid = self.new(ake, "Åke", "Bo", action="result", s1a="6", s1b="0", s2a="6", s2b="0", played=self.day(0), place="Hall 2")
+        page = ake.get(f"/match/{mid}").text
+        self.assertIn(f"/match/{mid}/card.png", page)
+        r = cia.get(f"/match/{mid}/card.png")                                 # any logged in player
+        self.assertEqual(r.mimetype, "image/png")
+        self.assertEqual(r.data[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertGreater(len(r.data), 5000)
+        self.assertIn("/login", web.app.test_client().get(f"/match/{mid}/card.png").location)
+        _, planned = self.new(ake, "Åke", "Bo", action="plan", time="18:00")
+        self.assertEqual(ake.get(f"/match/{planned}/card.png").status_code, 400)
+
     def jpeg(self, extra=b""):
         # SOI, APP0, an EXIF segment with a GPS-like payload, a comment, then scan data and EOI
         exif = b"\xff\xe1" + (len(b"Exif GPS 59.3,18.0") + 2).to_bytes(2, "big") + b"Exif GPS 59.3,18.0"

@@ -87,6 +87,7 @@
 {% if timing %}<p class="muted">Played for {{ timing.total }}{% if timing.game %} · longest game {{ timing.game[0] }} ({{ timing.game[1] }}){% endif %}</p>{% endif %}
 {% for t in milestones %}<p class="note">{{ t }}</p>{% endfor %}
 {% for side in (0, 1) %}{% for k in earned[side] %}<p class="badge"><span aria-hidden="true">{{ BADGES[k][0] }}</span> <b>{{ BADGES[k][1] }}</b> · {{ m.names[side] }} <span class="muted">{{ BADGES[k][2] }}</span></p>{% endfor %}{% endfor %}
+<p><a href="{{ url_for('result_card', mid=m.id) }}" data-share="tennis-{{ m.played }}.png" download="tennis-{{ m.played }}.png">Share the result as a picture</a></p>
 <p><a href="{{ url_for('stats_page', a=m.p1, b=m.p2) }}">Head-to-head: {{ m.names[0] }} vs {{ m.names[1] }}</a></p>
 <h2>Next game</h2>
 {% if planner %}<p>{{ planner }} books the next game.</p>{% else %}<p class="muted">Nobody is set to book the next game.</p>{% endif %}

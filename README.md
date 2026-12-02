@@ -30,6 +30,8 @@ the screenshots come from `python tools/screenshots.py`, with invented data).
   Comeback, Marathon, Tie-break, Revenge, On fire). Your badge totals are under Me. "Player of the month" is at /month.
 * Your year in tennis by mail on 28 December (a title such as "Streak Machine", best month, favourite weekday, most uneven
   rivalry, racket of the year, time on court). Each player can switch it off under Me; the admin can send it early from /admin.
+* "Share the result as a picture" on a finished match: a square result card (drawn on the server with Pillow and the Inter
+  font, see `app/fonts`) for a chat; the phone's share sheet opens where the browser supports it.
 * Calendar subscription: under Me, a secret link adds your planned games to your phone's calendar (they move and disappear by
   themselves). A new link stops the old one.
 * Playing time: matches scored point by point show how long they took and the longest game; the stats page lists the longest matches.
