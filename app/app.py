@@ -578,6 +578,16 @@ def read_next(f):
     return by, days
 
 
+def read_booked_by(f, m):
+    """Who booked this match: one of its two players, or nobody known."""
+    v = f.get("booked_by", "")
+    if v == "":
+        return None
+    if v not in (str(m["p1"]), str(m["p2"])):
+        raise ValueError("The one who booked must be one of the two players.")
+    return int(v)
+
+
 def next_planner(m):
     """Side (0 or 1) that books the next game, or None."""
     if m["next_by"] == "nobody" or m["winner"] is None:
@@ -697,11 +707,13 @@ def set_next(mid):
     m = get_match(mid, edit=True)
     try:
         next_by, remind_days = read_next(request.form)
+        booked_by = read_booked_by(request.form, m)
     except ValueError as e:
         flash(str(e))
     else:
         with db():
-            db().execute("UPDATE matches SET next_by=?, remind_days=? WHERE id=?", (next_by, remind_days, mid))
+            db().execute("UPDATE matches SET next_by=?, remind_days=?, booked_by=? WHERE id=?",
+                         (next_by, remind_days, booked_by, mid))
             if m["result_sent"] > 0 and not m["reminded"]:
                 remind_at = m["result_sent"] + remind_days * 86400 if remind_days and next_by != "nobody" else 0
                 db().execute("UPDATE matches SET remind_at=? WHERE id=?", (remind_at, mid))
@@ -752,20 +764,22 @@ def plan_match(mid):
             fmt = read_format(request.form)
             played, clock, place, note = read_when(request.form)
             next_by, remind_days = read_next(request.form)
+            booked_by = read_booked_by(request.form, m)
         except ValueError as e:
             flash(str(e))
         else:
             with db():
                 db().execute("UPDATE matches SET played=?, time=?, place=?, note=?, best_of=?, games=?, noad=?,"
-                             " mtb=?, next_by=?, remind_days=? WHERE id=? AND planned=1",
+                             " mtb=?, next_by=?, remind_days=?, booked_by=? WHERE id=? AND planned=1",
                              (played, clock, place, note, fmt["best_of"], fmt["games"], fmt["noad"],
-                              fmt["mtb"], next_by, remind_days, mid))
+                              fmt["mtb"], next_by, remind_days, booked_by, mid))
             if (played, clock, place) != (m["played"], m["time"], m["place"]):
                 notify_change(mid)
             return redirect(url_for("match", mid=mid))
     values = request.form
     if request.method == "GET":
         values = {k: str(m[k]) for k in ("played", "time", "place", "note", "best_of", "games", "next_by", "remind_days")}
+        values["booked_by"] = str(m["booked_by"] or "")
         values.update({k: "on" for k in ("noad", "mtb") if m[k]})
     return render_template("plan.html", m=m, f=values)
 

@@ -57,6 +57,10 @@
 <form method="post" action="{{ url_for('set_next', mid=m.id) }}">
   <input type="hidden" name="csrf" value="{{ csrf_token() }}">
   {{ nextfields({'next_by': m.next_by, 'remind_days': m.remind_days|string}) }}
+  <label>Who booked this game? <select name="booked_by">
+  <option value="">Not known</option>
+  {% for pid, name in [(m.p1, m.names[0]), (m.p2, m.names[1])] %}<option value="{{ pid }}" {{ 'selected' if (m.booked_by or '')|string == pid|string }}>{{ name }}</option>{% endfor %}
+</select></label>
   <button>Save</button>
 </form>
 {% if mail_enabled() %}

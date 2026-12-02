@@ -7,6 +7,10 @@
   {{ whenfields(f, m.played) }}
   {{ formatfields(f) }}
   {{ nextfields(f) }}
+  <label>Who booked this game? <select name="booked_by">
+  <option value="">Not known</option>
+  {% for pid, name in [(m.p1, m.names[0]), (m.p2, m.names[1])] %}<option value="{{ pid }}" {{ 'selected' if f.get('booked_by', '') == pid|string }}>{{ name }}</option>{% endfor %}
+</select></label>
   <button class="primary">Save changes</button>
 </form>
 <h2>Cancel the game</h2>

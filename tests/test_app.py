@@ -402,6 +402,11 @@ class Web(unittest.TestCase):
         _, mid = self.finish_match(ake, "Åke", "Bo")
         cia = self.login("Cia")
         self.assertEqual(self.post(cia, f"/match/{mid}/next", next_by="winner", remind_days="3").status_code, 403)
+        self.post(ake, f"/match/{mid}/next", next_by="alternate", remind_days="3", booked_by=str(self.ids["Bo"]))
+        self.assertEqual(q("select next_by, booked_by from matches where id=?", mid), [("alternate", self.ids["Bo"])])
+        self.assertIn("Åke books the next game", ake.get(f"/match/{mid}").text)      # Bo booked, so Åke does
+        self.post(ake, f"/match/{mid}/next", next_by="alternate", remind_days="3", booked_by=str(self.ids["Cia"]))
+        self.assertEqual(q("select booked_by from matches where id=?", mid), [(self.ids["Bo"],)])   # not a player: refused
         self.post(ake, f"/match/{mid}/next", next_by="winner", remind_days="3")
         self.assertEqual(q("select next_by, remind_days from matches where id=?", mid), [("winner", 3)])
         self.assertIn("Åke books the next game", ake.get(f"/match/{mid}").text)
