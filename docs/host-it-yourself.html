@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Host it yourself · TennisTracker</title><link rel="stylesheet" href="style.css"></head>
+<body><header><div><span class="brand">🎾 TennisTracker</span><a href="index.html">Start</a><a href="how-to-use.html">How to use it</a><a href="what-it-does.html">What it does</a><a href="host-it-yourself.html" aria-current="page">Host it yourself</a></div></header>
+<main>
+
+<h1>Host it yourself</h1>
+<p>TennisTracker is one container image (<code>ghcr.io/lyzio/tennistracker:latest</code>, x86-64) with a Flask app and a SQLite file. You need a machine that can run containers and something that provides HTTPS (the instructions use Caddy).</p>
+<h2>What you need</h2>
+<ul><li>A server or home machine with Podman or Docker.</li><li>A domain name pointing to it, with HTTPS (a reverse proxy such as Caddy).</li>
+<li>Optional: an SMTP account for mail (PIN links, invitations, results).</li></ul>
+<h2>Install</h2>
+<p>The full, tested steps with Podman and Caddy are in the <a href="https://github.com/lyzio/TennisTracker#install-rootless-podman-behind-caddy">README</a>. In short:</p>
+<pre>mkdir -p data tennis &amp;&amp; cd tennis
+base=https://raw.githubusercontent.com/lyzio/TennisTracker/master
+for f in tennis-compose.yaml tennis.env.example tennis.caddy; do curl -fsSLO "$base/$f"; done
+cp tennis.env.example tennis.env &amp;&amp; chmod 600 tennis.env
+# edit tennis.env: set ADMIN_PASSWORD (and mail settings if you want mail)
+podman-compose -f tennis-compose.yaml up -d
+curl -s 127.0.0.1:8103/health        # ok</pre>
+<p>Point your reverse proxy at <code>127.0.0.1:8103</code>. Then open <code>/admin</code>, log in with <code>ADMIN_PASSWORD</code>, add the players and give each a PIN.</p>
+<h2>Settings</h2>
+<table><tr><th>Setting</th><th>What it does</th></tr>
+<tr><td><code>ADMIN_PASSWORD</code></td><td>Password for /admin (at least 10 characters).</td></tr>
+<tr><td><code>PUBLIC_URL</code>, <code>SMTP_*</code>, <code>MAIL_FROM</code></td><td>Turn on mail. Also needed for push notifications.</td></tr>
+<tr><td><code>BACKUP_TARGET</code>, <code>BACKUP_PASSWORD</code>, ...</td><td>Encrypted off-site backup (SFTP, S3 or WebDAV). Off by default.</td></tr>
+<tr><td><code>BACKUP_DAYS</code>, <code>CURRENCY</code>, <code>PUSH</code>, <code>SOURCE_URL</code></td><td>Days of local backups, currency text, notifications on/off, where the footer's source link points.</td></tr></table>
+<p>Every setting is explained in <a href="https://github.com/lyzio/TennisTracker/blob/master/tennis.env.example"><code>tennis.env.example</code></a>.</p>
+<h2>Update and back up</h2>
+<p>Pull the new image and start again; the database upgrades itself. A copy of the database is made every day in the data folder. Switch on the off-site backup to keep encrypted copies elsewhere, and keep the backup password outside the server: without it the copies cannot be opened. The README explains how to restore.</p>
+<h2>The licence</h2>
+<p>AGPL-3.0: you may use and change it. If you run a changed version for other people, offer them your source; set <code>SOURCE_URL</code> to where it is.</p>
+</main>
+<footer>TennisTracker is free software (AGPL-3.0). Found a bug, or want to host it yourself?
+<a href="https://github.com/lyzio/TennisTracker">Source code and instructions on GitHub</a> ·
+<a href="https://github.com/lyzio/TennisTracker/issues">Report a bug or ask a question</a>.
+The screenshots show invented players and matches.</footer></body></html>

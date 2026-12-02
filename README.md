@@ -1,7 +1,8 @@
 # TennisTracker
 
 A small self-hosted tennis score tracker for a group of friends.
-Flask + SQLite in one container.
+Flask + SQLite in one container. Website with a guide: https://lyzio.github.io/TennisTracker/ (source in `docs/`;
+the screenshots come from `python tools/screenshots.py`, with invented data).
 
 * Any number of players (singles).
 * Personal login: nickname + 6-digit PIN, with an optional name shown to others. `/admin` (password) manages the players.
