@@ -33,7 +33,7 @@
 <label>Booked length <select name="length">
   {% for k, t in DURATIONS.items() %}<option value="{{ k }}" {{ 'selected' if f.get('length', '60') == k|string }}>{{ t }}</option>{% endfor %}
 </select></label>
-<label>Place <input name="place" value="{{ f.get('place', '') }}" maxlength="80" placeholder="Club, court…" list="saved-places" autocomplete="off"></label>
+<label>Place <input name="place" value="{{ f.get('place', '') }}" maxlength="80" placeholder="Club, court…" list="saved-places" autocomplete="off" data-place></label>
 <datalist id="saved-places">{% for n in saved_places() %}<option value="{{ n }}">{% endfor %}</datalist>
 <label>Note <input name="note" value="{{ f.get('note', '') }}" maxlength="200" placeholder="Balls, weather…"></label>
 {% endmacro %}

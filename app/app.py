@@ -1,4 +1,5 @@
 import datetime as dt
+import difflib
 import hashlib
 import hmac
 import json
@@ -43,6 +44,7 @@ PUSH_KINDS = {"result": "The result of a match", "book": "Reminder to book the n
 PUSH_LEADS = {0: "Off", 30: "30 minutes before", 60: "1 hour before", 120: "2 hours before", 180: "3 hours before"}
 DURATIONS = {30: "30 min", 45: "45 min", 60: "1 hour", 75: "1 h 15 min", 90: "1 h 30 min", 105: "1 h 45 min",
              120: "2 hours", 150: "2 h 30 min", 180: "3 hours"}
+SIMILAR_PLACE = 0.85  # how alike (0-1) a typed place must be to a saved one to ask "did you mean ...?"
 CURRENCY = os.environ.get("CURRENCY", "kr").strip()[:5]
 # The licence (AGPL-3.0) asks that the people using a modified version can get its source: change this then.
 SOURCE_URL = os.environ.get("SOURCE_URL", "https://github.com/lyzio/TennisTracker").strip()
@@ -241,7 +243,7 @@ def saved_places():
 
 app.jinja_env.globals.update(csrf_token=csrf_token, can_edit=can_edit, mail_enabled=mail.enabled,
                              NEXT_BY=NEXT_BY, REMIND_DAYS=REMIND_DAYS, SURFACES=SURFACES, KINDS=KINDS,
-                             money=money, cents_input=cents_input, clock_span=clock_span, DURATIONS=DURATIONS, saved_places=saved_places, SOURCE_URL=SOURCE_URL, PUSH_KINDS=PUSH_KINDS, PUSH_LEADS=PUSH_LEADS)
+                             money=money, cents_input=cents_input, clock_span=clock_span, DURATIONS=DURATIONS, saved_places=saved_places, similar_place=lambda *a: similar_place(*a), SOURCE_URL=SOURCE_URL, PUSH_KINDS=PUSH_KINDS, PUSH_LEADS=PUSH_LEADS)
 
 
 def safe_next(path):
@@ -768,6 +770,41 @@ def read_length(f):
     return minutes
 
 
+def place_key(text):
+    """Spelling-proof form of a place: no case, spaces, hyphens or dots ("Viktoria-stadion" = "viktoria stadion")."""
+    return "".join(c for c in text.casefold() if c.isalnum())
+
+
+def similar_place(text, saved=None):
+    """A saved place that is almost, but not exactly, what was typed (a likely typo), or None."""
+    key = place_key(text)
+    best, top = None, 0.0
+    for name in saved if saved is not None else saved_places():
+        k = place_key(name)
+        if k == key:
+            return None
+        ratio = difflib.SequenceMatcher(None, key, k).ratio()
+        if ratio >= SIMILAR_PLACE and ratio > top:
+            best, top = name, ratio
+    return best
+
+
+def resolve_place(text):
+    """The spelling to store: a saved place that matches ignoring case/spaces/hyphens is used as saved; a new name is
+    saved for next time, unless it looks like a typo of a saved one (the form asks about that, see app.js)."""
+    text = " ".join(text.split())[:80]
+    if not place_key(text):
+        return ""
+    saved = saved_places()
+    for name in saved:
+        if place_key(name) == place_key(text):
+            return name
+    if similar_place(text, saved) is None and len(text) <= 60:
+        with db():
+            db().execute("INSERT OR IGNORE INTO places(name) VALUES (?)", (text,))
+    return text
+
+
 def read_when(f):
     """(date, time, place, note) from a form."""
     try:
@@ -777,7 +814,7 @@ def read_when(f):
             clock = dt.time.fromisoformat(clock).strftime("%H:%M")
     except ValueError:
         raise ValueError("Check the date and time.")
-    return played, clock, f.get("place", "").strip()[:80], f.get("note", "").strip()[:200]
+    return played, clock, resolve_place(f.get("place", "")), f.get("note", "").strip()[:200]
 
 
 @app.route("/")
@@ -1335,7 +1372,7 @@ def court_rows(ms):
     """Finished matches per place (spelled any way): count, last date, who won how often."""
     names, rows = players(), {}
     for m in ms:
-        key = m["place"].strip().casefold()
+        key = place_key(m["place"])
         if not key:
             continue
         r = rows.setdefault(key, {"place": m["place"].strip(), "n": 0, "last": "", "wins": {}})
@@ -1352,23 +1389,45 @@ def court_rows(ms):
 # ---------- places ----------
 @app.route("/places", methods=["GET", "POST"])
 def places():
+    merge = None
     if request.method == "POST":
         act, name = request.form.get("act"), " ".join(request.form.get("name", "").split())[:60]
         if act == "add" and name:
             with db():
-                db().execute("INSERT OR IGNORE INTO places(name) VALUES (?)", (name,))
+                db().execute("INSERT OR IGNORE INTO places(name) VALUES (?)", (resolve_place(name) if place_key(name) else name,))
             flash("Saved.")
         elif act == "delete" and g.admin:
             with db():
                 db().execute("DELETE FROM places WHERE id=?", (request.form.get("id", type=int),))
+        elif act in ("merge", "merge_do"):
+            if not g.admin:
+                abort(403)
+            src = request.form.get("src", "")
+            dst = db().execute("SELECT name FROM places WHERE id=?", (request.form.get("dst", type=int),)).fetchone()
+            hits = [m["id"] for m in all_matches() if m["place"] == src]
+            if not src or not dst or not hits:
+                flash("Pick a spelling to change and a saved place to change it to.")
+            elif act == "merge":
+                merge = {"src": src, "dst": dst["name"], "dst_id": request.form.get("dst", type=int), "n": len(hits)}
+            else:
+                with db():
+                    db().execute("UPDATE matches SET place=? WHERE place=?", (dst["name"], src))
+                flash(f"{len(hits)} match{'es' if len(hits) != 1 else ''} now say “{dst['name']}”.")
         elif act == "delete":
             abort(403)
-        return redirect(url_for("places"))
+        if merge is None:
+            return redirect(url_for("places"))
     saved = db().execute("SELECT * FROM places ORDER BY name").fetchall()
-    known = {r["name"].casefold() for r in saved}
+    known = {place_key(r["name"]) for r in saved}
     used = sorted({m["place"].strip() for m in all_matches() if m["place"].strip()
-                   and m["place"].strip().casefold() not in known}, key=str.casefold)
-    return render_template("places.html", saved=saved, used=used)
+                   and place_key(m["place"]) not in known}, key=str.casefold)
+    # spellings in old matches that differ from the saved one
+    variants = sorted({m["place"] for m in all_matches() if m["place"]
+                       and any(place_key(r["name"]) == place_key(m["place"]) and r["name"] != m["place"] for r in saved)},
+                      key=str.casefold)
+    # unsaved spellings that are close to a saved place, to merge
+    close = [n for n in used if similar_place(n, [r["name"] for r in saved])]
+    return render_template("places.html", saved=saved, used=used, merge=merge, fixable=variants + close)
 
 
 # ---------- court cost ----------

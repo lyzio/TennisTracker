@@ -19,7 +19,7 @@ Flask + SQLite in one container.
   the day before, and "time to get ready" a chosen time before a game (30 min to 3 h). Per player and per kind, set under Me.
   Needs `PUBLIC_URL` (HTTPS). On iPhone the site must be added to the Home Screen first. Turn off for everyone with `PUSH=0`.
 * Rackets per player (with when they were strung), chosen per match, with statistics per racket.
-* "I can't come" (cancels the game and suggests new days), saved places, court cost with a running balance, surface and match type.
+* "I can't come" (cancels the game and suggests new days), saved places (a place typed in any case, with extra spaces or hyphens uses the saved spelling; a likely typo gets a "Did you mean ...?"; the admin can merge old spellings), court cost with a running balance, surface and match type.
 * Links to recordings on each match.
 * Head-to-head between any two players, a table and a who-beats-whom grid.
 * Elo rating next to win % in the standings, "Året i tennis" (a player's year: matches, streak, most played opponent, win %

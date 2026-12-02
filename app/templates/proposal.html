@@ -45,7 +45,7 @@
   <label>Day <select name="day">{% for d in good %}<option value="{{ d.day }}">{{ d.day }}{{ ' (after ' ~ d.after ~ ')' if d.after }}</option>{% endfor %}</select></label>
   <label>Time <input type="time" name="time"></label>
   <label>Booked length <select name="length">{% for k, t in DURATIONS.items() %}<option value="{{ k }}" {{ 'selected' if k == 60 }}>{{ t }}</option>{% endfor %}</select></label>
-  <label>Place <input name="place" maxlength="80" placeholder="Club, court…" list="saved-places" autocomplete="off"></label>
+  <label>Place <input name="place" maxlength="80" placeholder="Club, court…" list="saved-places" autocomplete="off" data-place></label>
   <datalist id="saved-places">{% for n in saved_places() %}<option value="{{ n }}">{% endfor %}</datalist>
   <button class="primary">Book this game</button>
 </form>

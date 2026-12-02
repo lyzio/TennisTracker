@@ -122,6 +122,7 @@ class Web(unittest.TestCase):
         for t in ("push_sent", "push_subs", "proposal_answers", "proposal_dates", "proposals", "invites"):
             q("delete from " + t)
         q("delete from matches")
+        q("delete from places")
         q("delete from players")
         self.sent = []
         patcher = mock.patch.object(mail, "send", lambda msgs: self.sent.extend(msgs) or [])
@@ -903,6 +904,40 @@ class Web(unittest.TestCase):
         web.tick(time.time() + 700)
         bodies = [m.get_body(("plain",)).get_content() for m in self.sent]
         self.assertTrue(any("Åke's first win over Bo, in 2 matches." in b for b in bodies))
+
+    def test_place_spelling_is_kept_consistent(self):
+        ake = self.login("Åke")
+        _, m1 = self.new(ake, "Åke", "Bo", action="plan", time="18:00", place="Viktoria stadion")
+        _, m2 = self.new(ake, "Åke", "Bo", action="plan", time="18:00", place="  viktoria-STADION ")
+        self.assertEqual(q("select place from matches order by id"), [("Viktoria stadion",), ("Viktoria stadion",)])
+        self.assertEqual(q("select name from places"), [("Viktoria stadion",)])
+        # a likely typo is kept as typed and not saved
+        _, m3 = self.new(ake, "Åke", "Bo", action="plan", time="18:00", place="Viktoria stadon")
+        self.assertEqual(q("select place from matches where id=?", m3), [("Viktoria stadon",)])
+        self.assertEqual(q("select count(*) from places"), [(1,)])
+        # a different place is saved
+        self.new(ake, "Åke", "Bo", action="plan", time="18:00", place="Hallen")
+        self.assertEqual(q("select count(*) from places"), [(2,)])
+        # statistics count spellings together
+        a, b = self.ids["Åke"], self.ids["Bo"]
+        with web.app.app_context():
+            rows = web.court_rows([{"place": "Hall 1", "p1": a, "p2": b, "winner": 0, "played": "2026-01-01"},
+                                   {"place": "hall-1 ", "p1": a, "p2": b, "winner": 1, "played": "2026-01-02"}])
+        self.assertEqual([(r["place"], r["n"]) for r in rows], [("Hall 1", 2)])
+
+    def test_admin_merges_place_spellings(self):
+        ake, admin = self.login("Åke"), self.admin
+        self.new(ake, "Åke", "Bo", action="plan", time="18:00", place="Viktoria stadion")
+        self.new(ake, "Åke", "Bo", action="plan", time="18:00", place="Viktoria stadon")
+        pid = q("select id from places")[0][0]
+        page = admin.get("/places").text
+        self.assertIn("Make spelling consistent", page)
+        self.assertEqual(self.post(ake, "/places", act="merge", src="Viktoria stadon", dst=str(pid)).status_code, 403)
+        preview = self.post(admin, "/places", act="merge", src="Viktoria stadon", dst=str(pid)).text
+        self.assertIn("1 match will change", preview)
+        self.assertEqual(q("select place from matches where place='Viktoria stadon'"), [("Viktoria stadon",)])
+        self.post(admin, "/places", act="merge_do", src="Viktoria stadon", dst=str(pid))
+        self.assertEqual(q("select distinct place from matches"), [("Viktoria stadion",)])
 
     def test_licence_and_source_link_in_the_footer(self):
         page = web.app.test_client().get("/login").text

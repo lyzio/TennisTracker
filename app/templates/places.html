@@ -12,6 +12,22 @@
   <label>New place <input name="name" maxlength="60" required placeholder="Club, hall, court…"></label>
   <button class="primary" name="act" value="add">Save place</button>
 </form>
+{% if merge %}
+<h2>Change spelling</h2>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <p>{{ merge.n }} match{{ 'es' if merge.n != 1 }} will change from “{{ merge.src }}” to “{{ merge.dst }}”.</p>
+  <input type="hidden" name="src" value="{{ merge.src }}"><input type="hidden" name="dst" value="{{ merge.dst_id }}">
+  <button class="primary" name="act" value="merge_do">Change them</button> <a href="{{ url_for('places') }}">Cancel</a>
+</form>
+{% elif g.admin and fixable and saved %}
+<h2>Make spelling consistent</h2>
+<p class="muted">Old matches that spell a saved place differently. Choose the right place; you see how many matches change before anything happens.</p>
+{% for n in fixable %}
+<form method="post" class="row"><input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="src" value="{{ n }}">
+  <span>{{ n }} →</span>
+  <select name="dst" aria-label="Change {{ n }} to">{% for r in saved %}<option value="{{ r.id }}" {{ 'selected' if similar_place(n, [r.name]) or r.name.casefold() == n.casefold() }}>{{ r.name }}</option>{% endfor %}</select>
+  <button name="act" value="merge">Check</button></form>
+{% endfor %}{% endif %}
 {% if used %}<h2>Used in matches, not saved</h2>
 {% for n in used %}
 <form method="post" class="row"><input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="name" value="{{ n }}">
