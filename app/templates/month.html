@@ -2,9 +2,9 @@
 {% block body %}
 <h1>Player of the month</h1>
 {% if not months %}<p class="muted">No finished matches yet.</p>{% else %}
-<form method="get"><label>Month <select name="m" onchange="this.form.submit()">
+<form method="get"><label>Month <select name="m">
   {% for v, t in months %}<option value="{{ v }}" {{ 'selected' if v == ym }}>{{ t }}</option>{% endfor %}
-</select></label><noscript><button>Show</button></noscript></form>
+</select></label><button>Show</button></form>
 {% if r.winner %}
 <p class="winner">🏆 {{ r.winner.name }}</p>
 <p class="muted">{{ label }}: {{ r.winner.w }} won, {{ r.winner.l }} lost ({{ r.winner.pct }} %). The most wins counts; ties go to the better win %, then to more matches. Two matches are needed.</p>

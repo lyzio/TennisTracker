@@ -18,7 +18,7 @@
 <h2 id="calendar">Calendar</h2>
 <p class="muted">Add your planned games to your phone's calendar once; they then appear, move and disappear by themselves (calendar apps refresh every few hours). The link is secret: anyone who has it can see your planned games, so do not share it. Make a new one to stop an old link working.</p>
 {% if feed_url %}
-<p><input readonly value="{{ feed_url }}" aria-label="Calendar link" onfocus="this.select()"></p>
+<p><input readonly value="{{ feed_url }}" aria-label="Calendar link" data-select></p>
 <p><a href="{{ feed_url|replace('https://', 'webcal://')|replace('http://', 'webcal://') }}">Open in my calendar app</a></p>
 <form method="post" action="{{ url_for('calendar_link') }}" class="row"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
   <button>Make a new link</button><button name="act" value="remove">Remove the link</button></form>

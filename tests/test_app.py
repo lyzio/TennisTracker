@@ -120,7 +120,7 @@ def calendar_of(msg):
 class Web(unittest.TestCase):
     def setUp(self):
         web.limiter.clear()
-        for t in ("series", "year_sent", "push_sent", "push_subs", "proposal_answers", "proposal_dates", "proposals", "invites"):
+        for t in ("board_answers", "board_posts", "series", "year_sent", "push_sent", "push_subs", "proposal_answers", "proposal_dates", "proposals", "invites"):
             q("delete from " + t)
         q("delete from matches")
         q("delete from places")
@@ -604,7 +604,7 @@ class Web(unittest.TestCase):
         self.post(ake, "/me/push", k_result="on", k_book="on", k_soon="on", lead="30")        # no mail when pushed
         self.post(bo, "/me/push", k_book="on", k_soon="on", also_mail="on", lead="60")         # result push off
         self.assertEqual(q("select push_off, push_lead, push_mail from players where id=?", self.ids["Åke"]),
-                         [("invite,answer,day,year,comment", 30, 0)])
+                         [("invite,answer,day,year,comment,board", 30, 0)])
         _, mid = self.finish_match(ake, "Åke", "Bo")
         web.tick(time.time() + 700)
         self.assertEqual([p[0].endswith("dev1") for p in self.pushes], [True])               # Bo turned results off
@@ -978,6 +978,38 @@ class Web(unittest.TestCase):
         self.assertEqual(q("select count(*) from series"), [(0,)])
         self.assertGreater(before, 3)
         self.assertEqual(q("select count(*) from matches where series_id>0"), [(0,)])    # games stay, the link goes
+
+    def test_open_game_board(self):
+        ake, bo, cia = self.login("Åke"), self.login("Bo"), self.login("Cia")
+        day = (dt.date.today() + dt.timedelta(days=3)).isoformat()
+        self.post(ake, "/board", act="post", day=day, time="19:00", place="Hall 2", note="Any level")
+        self.assertIn("Åke", cia.get("/board").text)
+        self.assertIn("1 open", ake.get("/").text)
+        self.post(ake, "/board", act="post", day="2020-01-01")                    # past day refused
+        self.assertEqual(q("select count(*) from board_posts"), [(1,)])
+        (pid,) = q("select id from board_posts")[0]
+        self.post(bo, "/board", act="in", id=str(pid))
+        self.post(bo, "/board", act="in", id=str(pid))                            # twice is still once
+        self.assertEqual(q("select count(*) from board_answers"), [(1,)])
+        self.assertEqual(self.post(cia, "/board", act="pick", id=str(pid), player=str(self.ids["Bo"])).status_code, 403)
+        self.post(ake, "/board", act="pick", id=str(pid), player=str(self.ids["Cia"]))    # Cia is not in
+        self.assertEqual(q("select count(*) from matches"), [(0,)])
+        self.sent.clear()
+        r = self.post(ake, "/board", act="pick", id=str(pid), player=str(self.ids["Bo"]))
+        self.assertIn("/match/", r.request.path)
+        self.assertEqual(q("select p1, p2, played, time, place, planned, booked_by from matches"),
+                         [(self.ids["Åke"], self.ids["Bo"], day, "19:00", "Hall 2", 1, self.ids["Åke"])])
+        self.assertTrue(any("Invitation" in m["Subject"] for m in self.sent))
+        self.assertEqual(ake.get("/board").text.count("wants to play on"), 0)       # turned into a game
+        for k in range(web.BOARD_OPEN + 1):
+            web.limiter.clear()
+            self.post(cia, "/board", act="post", day=day)
+        self.assertEqual(q("select count(*) from board_posts where player_id=?", self.ids["Cia"]), [(web.BOARD_OPEN,)])
+        mine = q("select id from board_posts where player_id=? limit 1", self.ids["Cia"])[0][0]
+        self.post(bo, "/board", act="delete", id=str(mine))                       # not yours
+        self.assertEqual(q("select count(*) from board_posts where player_id=?", self.ids["Cia"]), [(web.BOARD_OPEN,)])
+        self.post(cia, "/board", act="delete", id=str(mine))
+        self.assertEqual(q("select count(*) from board_posts where player_id=?", self.ids["Cia"]), [(web.BOARD_OPEN - 1,)])
 
     def jpeg(self, extra=b""):
         # SOI, APP0, an EXIF segment with a GPS-like payload, a comment, then scan data and EOI

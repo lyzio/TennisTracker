@@ -109,3 +109,6 @@ document.querySelectorAll("a[data-share]").forEach((link) => {
     } catch (err) { /* cancelled or not possible: the link works as a download */ }
   });
 });
+
+// Read-only fields with a link in them: select everything when tapped, so it is easy to copy.
+document.querySelectorAll("input[data-select]").forEach((i) => i.addEventListener("focus", () => i.select()));

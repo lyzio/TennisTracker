@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>Who wants to play?</h1>
+<p class="muted">Post a day you want to play. The others are told and can say they are in; you pick who to play with and the game is planned with an invitation.</p>
+{% for p in posts %}
+<div class="card">
+  <p><b>{{ p.name }}</b> wants to play on <b>{{ nice_date(p.day) }}</b>{{ ' at ' ~ p.time if p.time }}{{ ' · ' ~ p.place if p.place }}</p>
+  {% if p.note %}<p>{{ p.note }}</p>{% endif %}
+  <p class="muted">{% if p.who %}In: {% for w in p.who %}{{ p.names[w] }}{{ ', ' if not loop.last }}{% endfor %}{% else %}Nobody yet.{% endif %}</p>
+  {% if g.player %}
+  {% if g.player.id == p.player_id %}
+    {% for w in p.who %}<form method="post" class="row"><input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ p.id }}"><input type="hidden" name="act" value="pick"><input type="hidden" name="player" value="{{ w }}"><button class="primary">Play with {{ p.names[w] }}</button></form>{% endfor %}
+    <form method="post" class="row"><input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ p.id }}"><button name="act" value="delete" class="link">Remove my post</button></form>
+  {% else %}
+  <form method="post" class="row"><input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ p.id }}">
+    {% if g.player.id in p.who %}<button name="act" value="out">I'm not in after all</button>{% else %}<button class="primary" name="act" value="in">I'm in</button>{% endif %}
+  </form>
+  {% endif %}
+  {% endif %}
+</div>
+{% else %}<p class="muted">Nobody is looking for a game right now.</p>{% endfor %}
+{% if g.player %}
+<h2>I want to play</h2>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="act" value="post">
+  <label>Day <input type="date" name="day" value="{{ today }}" min="{{ today }}" max="{{ last }}" required></label>
+  <label>Time (optional) <input type="time" name="time"></label>
+  <label>Place (optional) <input name="place" maxlength="80" placeholder="Club, court…" list="saved-places" autocomplete="off" data-place></label>
+  <datalist id="saved-places">{% for n in saved_places() %}<option value="{{ n }}">{% endfor %}</datalist>
+  <label>Note (optional) <input name="note" maxlength="200" placeholder="Any level, bring balls…"></label>
+  <button class="primary">Post</button>
+</form>
+{% endif %}
+{% endblock %}

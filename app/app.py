@@ -44,10 +44,12 @@ KINDS = {"": "Not set", "friendly": "Friendly", "league": "League / tournament"}
 PUSH_KINDS = {"result": "The result of a match", "book": "Reminder to book the next game",
               "invite": "Invitations, changes and cancellations", "answer": "Date suggestions and answers",
               "day": "The day before a game", "soon": "Time to get ready", "year": "My year in tennis (28 December)",
-              "comment": "Comments and photos on my matches"}
+              "comment": "Comments and photos on my matches",
+              "board": "Who wants to play? (new posts and answers)"}
 PUSH_LEADS = {0: "Off", 30: "30 minutes before", 60: "1 hour before", 120: "2 hours before", 180: "3 hours before"}
 DURATIONS = {30: "30 min", 45: "45 min", 60: "1 hour", 75: "1 h 15 min", 90: "1 h 30 min", 105: "1 h 45 min",
              120: "2 hours", 150: "2 h 30 min", 180: "3 hours"}
+BOARD_OPEN, BOARD_DAYS = 3, 60      # open posts per player; how far ahead a post may be
 SERIES_AHEAD = 4        # planned games a repeating game keeps ready
 SERIES_EVERY = {1: "every week", 2: "every second week"}
 MAX_SERIES = 10         # per pair
@@ -96,6 +98,14 @@ CREATE TABLE IF NOT EXISTS push_sent (
   match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
   player_id INTEGER NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL,
   PRIMARY KEY (match_id, player_id, kind, key));
+CREATE TABLE IF NOT EXISTS board_posts (
+  id INTEGER PRIMARY KEY, player_id INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+  day TEXT NOT NULL, time TEXT NOT NULL DEFAULT '', place TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
+  match_id INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS board_answers (
+  post_id INTEGER NOT NULL REFERENCES board_posts(id) ON DELETE CASCADE,
+  player_id INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE, created REAL NOT NULL,
+  PRIMARY KEY (post_id, player_id));
 CREATE TABLE IF NOT EXISTS series (
   id INTEGER PRIMARY KEY,
   p1 INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
@@ -863,7 +873,7 @@ def index():
         upcoming=sorted((m for m in ms if m["planned"]), key=lambda m: (m["played"], m["time"])),
         ongoing=[m for m in ms if m["winner"] is None and not m["planned"]],
         done=[m for m in ms if m["winner"] is not None],
-        proposals=open_proposals(),
+        proposals=open_proposals(), board_open=len(board_posts()),
         today=dt.date.today().isoformat())
 
 
@@ -1880,6 +1890,90 @@ def match_ics(m):
     host = urlsplit(mail.PUBLIC_URL).hostname or request.host.split(":")[0] if request else "tennis"
     return mail.calendar(f"{m['uid']}@{host}", m["sequence"], m["played"], m["time"],
                          f"Tennis: {m['names'][0]} - {m['names'][1]}", m["place"], m["note"], minutes=m["duration"])
+
+
+# ---------- who wants to play? ----------
+def board_posts():
+    """Open posts (today or later, not yet turned into a game), soonest first, with who is in."""
+    names = players()
+    out = []
+    for r in db().execute("SELECT * FROM board_posts WHERE match_id=0 AND day>=? ORDER BY day, time, id",
+                          (dt.date.today().isoformat(),)):
+        who = [a["player_id"] for a in db().execute("SELECT player_id FROM board_answers WHERE post_id=? ORDER BY created", (r["id"],))]
+        out.append(dict(r, name=names.get(r["player_id"], "?"), who=who, names=names))
+    return out
+
+
+@app.route("/board", methods=["GET", "POST"])
+def board():
+    if request.method == "POST":
+        if g.player is None:
+            abort(403)
+        me, f = g.player["id"], request.form
+        act = f.get("act")
+        post = db().execute("SELECT * FROM board_posts WHERE id=?", (f.get("id", type=int),)).fetchone() if act != "post" else None
+        if act == "post":
+            try:
+                day = dt.date.fromisoformat(f.get("day", ""))
+                clock = f.get("time", "").strip()
+                clock = dt.time.fromisoformat(clock).strftime("%H:%M") if clock else ""
+            except ValueError:
+                flash("Check the day and time.")
+                return redirect(url_for("board"))
+            today = dt.date.today()
+            open_posts = db().execute("SELECT COUNT(*) FROM board_posts WHERE player_id=? AND match_id=0 AND day>=?",
+                                      (me, today.isoformat())).fetchone()[0]
+            if not today <= day <= today + dt.timedelta(days=BOARD_DAYS):
+                flash(f"Pick a day from today up to {BOARD_DAYS} days ahead.")
+            elif open_posts >= BOARD_OPEN:
+                flash(f"You already have {BOARD_OPEN} open posts. Remove one first.")
+            elif not limiter.take((f"board:{me}", 600, 3)):
+                flash("Wait a moment before posting again.")
+            else:
+                with db():
+                    db().execute("INSERT INTO board_posts(player_id,day,time,place,note,created) VALUES (?,?,?,?,?,?)",
+                                 (me, day.isoformat(), clock, resolve_place(f.get("place", "")),
+                                  " ".join(f.get("note", "").split())[:200], time.time()))
+                others = [p for p in players() if p != me]
+                notify(others, "board", f"{display(g.player)} wants to play",
+                       f"{nice_date(day.isoformat())}{' ' + clock if clock else ''}. Tap if you are in.", "/board")
+                flash("Posted. The others are told.")
+        elif post is None:
+            abort(404)
+        elif act in ("in", "out") and post["player_id"] != me and not post["match_id"]:
+            with db():
+                if act == "in":
+                    new = db().execute("INSERT OR IGNORE INTO board_answers(post_id,player_id,created) VALUES (?,?,?)",
+                                       (post["id"], me, time.time())).rowcount
+                else:
+                    new = 0
+                    db().execute("DELETE FROM board_answers WHERE post_id=? AND player_id=?", (post["id"], me))
+            if new:
+                notify([post["player_id"]], "board", f"{display(g.player)} is in",
+                       f"For {nice_date(post['day'])}{' ' + post['time'] if post['time'] else ''}. Pick who to play with.", "/board")
+        elif act == "pick" and post["player_id"] == me and not post["match_id"]:
+            other = f.get("player", type=int)
+            if not db().execute("SELECT 1 FROM board_answers WHERE post_id=? AND player_id=?", (post["id"], other)).fetchone():
+                flash("Pick one of the players who are in.")
+            else:
+                with db():
+                    mid = db().execute(
+                        "INSERT INTO matches(p1,p2,played,time,place,note,best_of,games,noad,mtb,first_server,sets,winner,live,planned,"
+                        "next_by,remind_days,booked_by,racket1,racket2,duration) VALUES (?,?,?,?,?,?,3,6,0,0,0,'[]',NULL,0,1,'loser',7,?,?,?,60)",
+                        (me, other, post["day"], post["time"], post["place"], post["note"], me,
+                         default_racket(me), default_racket(other))).lastrowid
+                    db().execute("UPDATE board_posts SET match_id=? WHERE id=?", (mid, post["id"]))
+                send_invites(mid, sender=me)
+                return redirect(url_for("match", mid=mid))
+        elif act == "delete" and post["player_id"] == me:
+            with db():
+                db().execute("DELETE FROM board_posts WHERE id=?", (post["id"],))
+            flash("Removed.")
+        else:
+            abort(403)
+        return redirect(url_for("board"))
+    return render_template("board.html", posts=board_posts(), today=dt.date.today().isoformat(),
+                           last=(dt.date.today() + dt.timedelta(days=BOARD_DAYS)).isoformat(), nice_date=nice_date)
 
 
 # ---------- repeating games ----------

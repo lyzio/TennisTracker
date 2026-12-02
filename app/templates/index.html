@@ -3,6 +3,7 @@
 {% block body %}
 <a class="button primary" href="{{ url_for('new_match') }}">+ New or planned match</a>
 <a class="button" href="{{ url_for('proposal_new') }}">Suggest dates</a>
+<a class="button" href="{{ url_for('board') }}">Who wants to play?{{ ' (' ~ board_open ~ ' open)' if board_open }}</a>
 {% if proposals %}<h2>Choosing a date</h2>
 <ul class="matches">
 {% for pr in proposals %}
