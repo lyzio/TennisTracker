@@ -119,7 +119,7 @@ def calendar_of(msg):
 class Web(unittest.TestCase):
     def setUp(self):
         web.limiter.clear()
-        for t in ("proposal_answers", "proposal_dates", "proposals", "invites"):
+        for t in ("push_sent", "push_subs", "proposal_answers", "proposal_dates", "proposals", "invites"):
             q("delete from " + t)
         q("delete from matches")
         q("delete from players")
@@ -127,6 +127,10 @@ class Web(unittest.TestCase):
         patcher = mock.patch.object(mail, "send", lambda msgs: self.sent.extend(msgs) or [])
         patcher.start()
         self.addCleanup(patcher.stop)
+        self.pushes, self.push_answer = [], "ok"
+        pusher = mock.patch.object(web, "push_send", lambda sub, payload: self.pushes.append((sub["endpoint"], payload)) or self.push_answer)
+        pusher.start()
+        self.addCleanup(pusher.stop)
         self.admin = web.app.test_client()
         self.post(self.admin, "/admin/login", password="correct-horse-battery")
         for name, email in (("Åke", "ake@x.se"), ("Bo", "bo@x.se"), ("Cia", "")):
@@ -564,6 +568,107 @@ class Web(unittest.TestCase):
         self.assertNotIn("Hallen Syd", ake.get("/stats?surface=clay").text.split("Places")[-1] if "Places" in ake.get("/stats?surface=clay").text else "")
         self.assertEqual(ake.get("/stats?surface=junk&kind=junk").status_code, 200)
 
+    def subscribe(self, client, n=1, endpoint=None):
+        return self.post(client, "/push/subscribe", endpoint=endpoint or f"https://fcm.googleapis.com/fcm/send/dev{n}",
+                         p256dh="B" * 40, auth="a" * 20)
+
+    def test_push_subscription_rules(self):
+        ake, bo = self.login("Åke"), self.login("Bo")
+        self.assertEqual(self.subscribe(ake).status_code, 200)
+        self.assertEqual(q("select count(*) from push_subs"), [(1,)])
+        for bad in ("https://evil.example/x", "http://fcm.googleapis.com/x", "https://fcm.googleapis.com.evil.example/x",
+                    "https://127.0.0.1/x", "https://fcm.googleapis.com:8443/x", "https://user@fcm.googleapis.com/x", "ftp://x"):
+            self.assertEqual(self.subscribe(ake, endpoint=bad).status_code, 400, bad)
+        self.assertEqual(self.post(ake, "/push/subscribe", endpoint="https://fcm.googleapis.com/y", p256dh="!", auth="a" * 20).status_code, 400)
+        self.assertEqual(web.app.test_client().post("/push/subscribe").status_code, 302)       # login needed
+        for host in ("updates.push.services.mozilla.com", "web.push.apple.com", "wns2-par02p.notify.windows.com"):
+            self.assertEqual(self.subscribe(bo, endpoint=f"https://{host}/abc").status_code, 200, host)
+        self.assertEqual(self.post(bo, "/push/unsubscribe", endpoint="https://fcm.googleapis.com/fcm/send/dev1").status_code, 200)
+        self.assertEqual(q("select count(*) from push_subs where player_id=?", self.ids["Åke"]), [(1,)])   # not his device
+        web.limiter.clear()
+        for n in range(2, 14):
+            web.limiter.clear()
+            self.subscribe(ake, n)
+        self.assertEqual(q("select count(*) from push_subs where player_id=?", self.ids["Åke"]), [(10,)])
+        key = ake.get("/push/key").get_json()["key"]
+        self.assertGreater(len(key), 80)
+        self.assertEqual(ake.get("/push/key").get_json()["key"], key)                      # stable
+        self.assertEqual(web.app.test_client().get("/push/key").status_code, 302)
+
+    def test_push_settings_and_result(self):
+        ake, bo = self.login("Åke"), self.login("Bo")
+        self.subscribe(ake, 1)
+        self.subscribe(bo, 2)
+        self.post(ake, "/me/push", k_result="on", k_book="on", k_soon="on", lead="30")        # no mail when pushed
+        self.post(bo, "/me/push", k_book="on", k_soon="on", also_mail="on", lead="60")         # result push off
+        self.assertEqual(q("select push_off, push_lead, push_mail from players where id=?", self.ids["Åke"]),
+                         [("invite,answer,day", 30, 0)])
+        _, mid = self.finish_match(ake, "Åke", "Bo")
+        web.tick(time.time() + 700)
+        self.assertEqual([p[0].endswith("dev1") for p in self.pushes], [True])               # Bo turned results off
+        self.assertEqual(self.pushes[0][1]["url"], f"/match/{mid}")
+        self.assertIn("You won", self.pushes[0][1]["text"])
+        self.assertEqual([m["To"] for m in self.sent], ["bo@x.se"])                           # Åke got a push, so no mail
+        self.pushes.clear()
+        self.push_answer = "gone"
+        with web.app.app_context():
+            web.notify([self.ids["Åke"]], "result", "t", "t", "/")
+        self.assertEqual(q("select count(*) from push_subs where player_id=?", self.ids["Åke"]), [(0,)])   # removed
+        self.push_answer = "fail"
+        with web.app.app_context():
+            web.notify([self.ids["Bo"]], "book", "t", "t", "/")
+        self.assertEqual(q("select count(*) from push_subs where player_id=?", self.ids["Bo"]), [(1,)])    # kept
+
+    def test_time_to_get_ready(self):
+        ake, bo = self.login("Åke"), self.login("Bo")
+        self.subscribe(ake, 1)
+        self.subscribe(bo, 2)
+        self.post(bo, "/me/push", k_soon="on", lead="30")
+        _, mid = self.new(ake, "Åke", "Bo", action="plan", played=self.day(2), time="18:00", place="Club")
+        start = dt.datetime.combine(dt.date.today() + dt.timedelta(days=2), dt.time(18), tzinfo=mail.TZ).timestamp()
+        web.tick(start - 4 * 3600)
+        self.assertEqual(self.pushes, [])                                                    # too early
+        web.tick(start - 3000)                                                               # 50 minutes before
+        self.assertEqual([p[0][-4:] for p in self.pushes], ["dev1"])                         # Åke: 60, Bo: 30
+        self.assertIn("get ready", self.pushes[0][1]["title"])
+        web.tick(start - 2900)
+        self.assertEqual(len(self.pushes), 1)                                                # once
+        web.tick(start - 1500)                                                               # 25 minutes before
+        self.assertEqual([p[0][-4:] for p in self.pushes], ["dev1", "dev2"])
+        web.tick(start + 60)
+        self.assertEqual(len(self.pushes), 2)                                                # not after it started
+        self.post(ake, f"/match/{mid}/plan", played=self.day(2), time="19:00", place="Club", best_of="3", games="6",
+                  next_by="loser", remind_days="7")
+        web.tick(start + 3600 - 3000)
+        self.assertEqual(len(self.pushes), 3)                                                # moved: Åke is told again
+
+    def test_push_for_invitations_and_suggestions(self):
+        ake, bo = self.login("Åke"), self.login("Bo")
+        self.subscribe(bo, 2)
+        _, mid = self.new(ake, "Åke", "Bo", action="plan", played=self.day(3), time="18:00")
+        self.post(ake, f"/match/{mid}/invite")
+        self.assertEqual(self.pushes[-1][1]["url"].split("/")[1], "rsvp")
+        self.assertIn("invited", self.pushes[-1][1]["title"])
+        self.pushes.clear()
+        self.post(ake, "/proposal/new", p1=str(self.ids["Åke"]), p2=str(self.ids["Bo"]), best_of="3", games="6",
+                  next_by="loser", remind_days="7", day=[self.day(5)], after=[""])
+        self.assertEqual(len(self.pushes), 1)
+        self.assertTrue(self.pushes[0][1]["url"].startswith("/p/"))
+        self.pushes.clear()
+        self.post(ake, f"/match/{mid}/delete", sure="on")
+        self.assertEqual(self.pushes[-1][1]["title"], "Game cancelled")
+
+    def test_me_page_push_section(self):
+        ake = self.login("Åke")
+        page = ake.get("/me").text
+        for part in ("Notifications", "Turn on for this device", "Time to get ready", "push.js"):
+            self.assertIn(part, page)
+        self.assertEqual(self.post(web.app.test_client(), "/me/push").status_code, 200)       # sent to the login page
+        with ake.get("/sw.js") as r:
+            js = r.get_data(as_text=True)
+        self.assertIn('addEventListener("push"', js)
+        self.assertIn("notificationclick", js)
+
     def test_add_to_calendar(self):
         ake = self.login("Åke")
         _, mid = self.new(ake, "Åke", "Bo", action="plan", played=self.day(3), time="18:00", place="Club")
@@ -652,6 +757,30 @@ class Web(unittest.TestCase):
             r = web.app.test_client().get(url)
             self.assertEqual(r.status_code, 200, url)
             r.close()
+
+
+class PushSending(unittest.TestCase):
+    """The real library with real encryption; only the network call is replaced."""
+    def test_send_results(self):
+        import base64, requests
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        import push
+        key = ec.generate_private_key(ec.SECP256R1())
+        raw = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+        sub = {"endpoint": "https://fcm.googleapis.com/fcm/send/x", "auth": base64.urlsafe_b64encode(os.urandom(16)).rstrip(b"=").decode(),
+               "p256dh": base64.urlsafe_b64encode(raw).rstrip(b"=").decode()}
+        folder = tempfile.mkdtemp()
+        for code, expected in ((201, "ok"), (410, "gone"), (404, "gone"), (500, "fail")):
+            reply = requests.Response()
+            reply.status_code = code
+            with mock.patch("requests.post", return_value=reply) as post:
+                self.assertEqual(push.send(folder, sub, {"title": "t"}, "https://tennis.test"), expected, code)
+            self.assertEqual(post.call_args.args[0], sub["endpoint"])
+        with mock.patch("requests.post", side_effect=OSError("down")):
+            self.assertEqual(push.send(folder, sub, {}, "https://tennis.test"), "fail")
+        self.assertEqual(oct(os.stat(os.path.join(folder, "vapid.pem")).st_mode)[-3:], "600")
+        self.assertEqual(len(base64.urlsafe_b64decode(push.public_key(folder) + "==")), 65)
 
 
 class MailErrors(unittest.TestCase):

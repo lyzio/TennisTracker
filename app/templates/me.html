@@ -14,6 +14,38 @@
 </form>
 <p class="muted">Only the admin can change your nickname.</p>
 
+{% if push_on %}
+<h2>Notifications</h2>
+<div id="push" data-csrf="{{ csrf_token() }}" class="card">
+  <p id="push-state" class="muted">Checking…</p>
+  <button class="primary" id="push-on" hidden>Turn on for this device</button>
+  <button id="push-off" hidden>Turn off for this device</button>
+  <p class="muted">On iPhone this works only after you add the site to the Home Screen and open it from there.</p>
+</div>
+<form method="post" action="{{ url_for('push_settings') }}">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <fieldset><legend>Tell me about</legend>
+    {% for k, t in PUSH_KINDS.items() %}<label class="check"><input type="checkbox" name="k_{{ k }}" {{ 'checked' if k not in push_off }}> {{ t }}</label>{% endfor %}
+  </fieldset>
+  <label>"Time to get ready" <select name="lead">
+    {% for k, t in PUSH_LEADS.items() %}<option value="{{ k }}" {{ 'selected' if p.push_lead == k }}>{{ t }}</option>{% endfor %}
+  </select></label>
+  <label class="check"><input type="checkbox" name="also_mail" {{ 'checked' if p.push_mail }}> Also send mail for results and reminders when a notification arrives</label>
+  <button class="primary">Save notification settings</button>
+</form>
+{% if devices %}
+<p class="muted">Devices: {{ devices|length }}.</p>
+{% for d in devices %}
+<form method="post" action="{{ url_for('push_unsubscribe') }}" class="row">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ d.id }}"><input type="hidden" name="back" value="1">
+  <span class="muted">{{ d.agent[:60] or 'Device' }}</span><button class="link">Remove</button>
+</form>
+{% endfor %}
+<form method="post" action="{{ url_for('push_test') }}"><input type="hidden" name="csrf" value="{{ csrf_token() }}"><button>Send a test notification</button></form>
+{% endif %}
+<script src="{{ url_for('static', filename='push.js') }}" defer></script>
+{% endif %}
+
 <h2>My equipment</h2>
 <p class="muted">Rackets are chosen per match. Statistics show how each one does, so note when you restring it.</p>
 {% for r in gear %}

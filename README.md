@@ -15,6 +15,11 @@ Flask + SQLite in one container.
   and either one books the real time and place, which sends the invitation.
 * Set point and match point notices while scoring; serve and break point statistics, win streaks, a progress chart and seasons.
 * A daily backup of the database.
+* Notifications (Web Push) on phones and computers where the app is saved: results, reminders, invitations, date suggestions,
+  the day before, and "time to get ready" a chosen time before a game (30 min to 3 h). Per player and per kind, set under Me.
+  Needs `PUBLIC_URL` (HTTPS). On iPhone the site must be added to the Home Screen first. Turn off for everyone with `PUSH=0`.
+* Rackets per player (with when they were strung), chosen per match, with statistics per racket.
+* "I can't come" (cancels the game and suggests new days), saved places, court cost with a running balance, surface and match type.
 * Links to recordings on each match.
 * Head-to-head between any two players, a table and a who-beats-whom grid.
 * A short rules summary with a link to the official Rules of Tennis.
@@ -109,6 +114,8 @@ MAIL_FROM=Tennis <tennis@example.com>
 ## Handy
 
 * After editing `tennis.env`: `podman-compose -f tennis-compose.yaml up -d --force-recreate`.
+* Push keys are made on first start in `data/vapid.pem`. Keep it with the database: if it is lost, everybody has to turn
+  notifications on again. Push needs the server to reach the browsers' push services (Google, Mozilla, Apple, Microsoft) over HTTPS.
 * Backups: a copy of the database is made every day in `/opt/container-data/tennis/data/backups/`. The last 14 days are kept
   (`BACKUP_DAYS=30` in `tennis.env` changes that). Restore: stop the container, copy a `tennis-YYYYMMDD.db` over
   `data/tennis.db` (remove `tennis.db-wal` and `tennis.db-shm` next to it), `sudo chown 1000:1000` it, start again.

@@ -16,6 +16,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 import scoring
 import auth
 import mail
+import push
 import stats
 
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
@@ -35,6 +36,10 @@ REMIND_DAYS = {0: "Never", 3: "After 3 days", 7: "After 7 days", 14: "After 14 d
 MAX_DATES = 12
 SURFACES = {"": "Not set", "clay": "Clay", "hard": "Hard court", "indoor": "Indoor hall", "grass": "Grass", "other": "Other"}
 KINDS = {"": "Not set", "friendly": "Friendly", "league": "League / tournament"}
+PUSH_KINDS = {"result": "The result of a match", "book": "Reminder to book the next game",
+              "invite": "Invitations, changes and cancellations", "answer": "Date suggestions and answers",
+              "day": "The day before a game", "soon": "Time to get ready"}
+PUSH_LEADS = {0: "Off", 30: "30 minutes before", 60: "1 hour before", 120: "2 hours before", 180: "3 hours before"}
 CURRENCY = os.environ.get("CURRENCY", "kr").strip()[:5]
 
 SCHEMA = """
@@ -68,6 +73,15 @@ CREATE TABLE IF NOT EXISTS equipment (
   player_id INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
   name TEXT NOT NULL, details TEXT NOT NULL DEFAULT '', strung TEXT NOT NULL DEFAULT '',
   retired INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS push_subs (
+  id INTEGER PRIMARY KEY,
+  player_id INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+  endpoint TEXT NOT NULL UNIQUE, p256dh TEXT NOT NULL, auth TEXT NOT NULL,
+  agent TEXT NOT NULL DEFAULT '', created REAL NOT NULL, last_ok REAL NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS push_sent (
+  match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+  player_id INTEGER NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL,
+  PRIMARY KEY (match_id, player_id, kind, key));
 CREATE TABLE IF NOT EXISTS places (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE);
 CREATE TABLE IF NOT EXISTS proposals (
@@ -106,7 +120,8 @@ ADDED = {
     "players": {"email": "TEXT NOT NULL DEFAULT ''", "pin_hash": "TEXT NOT NULL DEFAULT ''",
                 "session_key": "TEXT NOT NULL DEFAULT ''", "token_hash": "TEXT NOT NULL DEFAULT ''",
                 "token_expires": "REAL NOT NULL DEFAULT 0",
-                "full_name": "TEXT NOT NULL DEFAULT ''"},
+                "full_name": "TEXT NOT NULL DEFAULT ''", "push_off": "TEXT NOT NULL DEFAULT ''",
+                "push_lead": "INTEGER NOT NULL DEFAULT 60", "push_mail": "INTEGER NOT NULL DEFAULT 1"},
 }
 MAX_LINKS = 10
 ADMIN_HOURS = 12
@@ -202,7 +217,7 @@ def saved_places():
 
 app.jinja_env.globals.update(csrf_token=csrf_token, can_edit=can_edit, mail_enabled=mail.enabled,
                              NEXT_BY=NEXT_BY, REMIND_DAYS=REMIND_DAYS, SURFACES=SURFACES, KINDS=KINDS,
-                             money=money, saved_places=saved_places)
+                             money=money, saved_places=saved_places, PUSH_KINDS=PUSH_KINDS, PUSH_LEADS=PUSH_LEADS)
 
 
 def safe_next(path):
@@ -430,7 +445,10 @@ def me():
     gear = db().execute("SELECT e.*, (SELECT COUNT(*) FROM matches m WHERE (m.p1=e.player_id AND m.racket1=e.id)"
                         " OR (m.p2=e.player_id AND m.racket2=e.id)) AS used FROM equipment e WHERE player_id=?"
                         " ORDER BY retired, name", (p["id"],)).fetchall()
-    return render_template("me.html", p=p, gear=gear, today=dt.date.today().isoformat())
+    on = push.enabled(mail.PUBLIC_URL)
+    devices = db().execute("SELECT * FROM push_subs WHERE player_id=? ORDER BY created", (p["id"],)).fetchall() if on else []
+    return render_template("me.html", p=p, gear=gear, today=dt.date.today().isoformat(), push_on=on, devices=devices,
+                           push_off=p["push_off"].split(","))
 
 
 @app.post("/me/gear")
@@ -1053,7 +1071,9 @@ def delete_match(mid):
 def cancel_planned(mid):
     """Delete a match; if it was a planned one, tell everyone who was invited."""
     m = get_match(mid)
-    messages = [invite_mail(m, i, "cancelled") for i in invitees(mid)] if m["planned"] and mail.enabled() else []
+    rows = invitees(mid) if m["planned"] and mail.enabled() else []
+    messages = [invite_mail(m, i, "cancelled") for i in rows]
+    push_invites(m, rows, "cancelled")
     with db():
         db().execute("DELETE FROM matches WHERE id=?", (mid,))
     if messages:
@@ -1108,6 +1128,15 @@ def invite_mail(m, invite, kind):
                         ics=ics, cancel=cancelled, html=html)
 
 
+def push_invites(m, rows, kind, skip=None):
+    title = {"invited": "You're invited to play", "changed": "The game has changed", "cancelled": "Game cancelled"}[kind]
+    when = f"{m['played']} {m['time']}".strip()
+    for i in rows:
+        if i["player_id"] != skip:
+            notify([i["player_id"]], "invite", title, f"{m['names'][0]} - {m['names'][1]}, {when}",
+                   "/" if kind == "cancelled" else f"/rsvp/{rsvp_token(i)}")
+
+
 def report(failed, total, what):
     if failed:
         flash(f"{what}: {len(failed)} of {total} mails could not be sent. See: podman logs tennis")
@@ -1126,6 +1155,7 @@ def notify_change(mid):
                      (sender, mid))
     m = get_match(mid)
     rows = invitees(mid)
+    push_invites(m, rows, "changed", sender)
     report(mail.send([invite_mail(m, i, "changed") for i in rows]), len(rows), "The change")
 
 
@@ -1162,6 +1192,7 @@ def send_invites(mid, sender=None):
     failed = mail.send([invite_mail(m, i, "invited") for i in rows])
     if failed:
         limiter.clear(f"invite:{mid}")
+    push_invites(m, rows, "invited", sender)
     report(failed, len(rows), "Invitation")
 
 
@@ -1332,10 +1363,19 @@ def send_result(mid):
     m = get_match(mid)
     ra, rb, _ = stats.head_to_head(m["p1"], m["p2"], finished())
     planner = next_planner(m)
-    recipients = db().execute("SELECT * FROM players WHERE id IN (?,?) AND email<>''", (m["p1"], m["p2"])).fetchall()
-    failed = mail.send([result_mail(m, r, planner, ra, rb) for r in recipients]) if recipients else []
+    got = set()
+    for pid in (m["p1"], m["p2"]):
+        mine = 0 if pid == m["p1"] else 1
+        text = f"{m['score']}. " + ("You won!" if m["winner"] == mine else f"{m['names'][m['winner']]} won.")
+        if planner is not None and planner == mine:
+            text += " You book the next game."
+        got |= notify([pid], "result", f"Result: {m['names'][0]} - {m['names'][1]}", text, f"/match/{mid}")
+    recipients = [r for r in db().execute("SELECT * FROM players WHERE id IN (?,?) AND email<>''",
+                                          (m["p1"], m["p2"])).fetchall() if not skip_mail(r, got)]
+    failed = mail.send([result_mail(m, r, planner, ra, rb) for r in recipients]) \
+        if recipients and mail.enabled() else []
     with db():
-        if recipients and len(failed) == len(recipients):
+        if recipients and mail.enabled() and len(failed) == len(recipients) and not got:
             db().execute("UPDATE matches SET result_sent=0 WHERE id=?", (mid,))       # try again later
         elif planner is not None and m["remind_days"]:
             db().execute("UPDATE matches SET remind_at=? WHERE id=?", (time.time() + m["remind_days"] * 86400, mid))
@@ -1358,10 +1398,12 @@ def send_reminder(m):
     side = next_planner(m)
     if side is None or next_is_planned(m):
         return
-    rec = db().execute("SELECT * FROM players WHERE id=? AND email<>''", (m[("p1", "p2")[side]],)).fetchone()
-    if not rec:
-        return
+    rec = db().execute("SELECT * FROM players WHERE id=?", (m[("p1", "p2")[side]],)).fetchone()
     other = m["names"][1 - side]
+    got = notify([rec["id"]], "book", "Don't forget to book the next tennis match",
+                 f"It is your turn to book the next game against {other}.", f"/next/{m['id']}")
+    if not rec["email"] or not mail.enabled() or skip_mail(rec, got):
+        return
     link = plan_link(m["id"])
     text = (f"Hi {display(rec)},\n\nDon't forget to book the next tennis match against {other}.\n"
             f"Suggest some dates here:\n{link}\n")
@@ -1400,18 +1442,143 @@ def send_day_before(m):
     answers = {i["player_id"]: i["answer"] for i in db().execute("SELECT * FROM invites WHERE match_id=?", (m["id"],))}
     msgs = []
     for pid, name in ((m["p1"], m["names"][0]), (m["p2"], m["names"][1])):
-        rec = db().execute("SELECT * FROM players WHERE id=? AND email<>''", (pid,)).fetchone()
+        rec = db().execute("SELECT * FROM players WHERE id=?", (pid,)).fetchone()
         if not rec or answers.get(pid) == "no":
             continue
         other = m["names"][1] if pid == m["p1"] else m["names"][0]
         details = [("Date", nice_date(m["played"])), ("Time", m["time"] or "Not set")]
         details += [(k, v) for k, v in (("Place", m["place"]),) if v]
+        got = notify([pid], "day", f"Tennis tomorrow against {other}",
+                     ", ".join(v for v in (m["time"], m["place"]) if v) or "Time not set", f"/match/{m['id']}")
+        if not rec["email"] or not mail.enabled() or skip_mail(rec, got):
+            continue
         text = f"Hi {display(rec)},\n\nTomorrow: tennis against {other}.\n" + "\n".join(f"{k}: {v}" for k, v in details) + "\n"
         msgs.append(mail.message(rec["email"], f"Tomorrow: tennis against {other}", text, ics=match_ics(m),
                                  html=designed(title="Tennis tomorrow", intro=[f"Hi {display(rec)}, a reminder."],
                                                players=m["names"], details=details)))
     if msgs:
         mail.send(msgs)
+
+
+def send_soon(now):
+    """'Time to get ready', a chosen number of minutes before a game with a time. Once per player and time."""
+    local = dt.datetime.fromtimestamp(now, mail.TZ).date()
+    days = (local.isoformat(), (local + dt.timedelta(days=1)).isoformat())
+    for r in db().execute("SELECT id FROM matches WHERE planned=1 AND time<>'' AND played IN (?,?)", days).fetchall():
+        m = get_match(r["id"])
+        start = dt.datetime.combine(dt.date.fromisoformat(m["played"]), dt.time.fromisoformat(m["time"]), mail.TZ).timestamp()
+        answers = {i["player_id"]: i["answer"] for i in db().execute("SELECT * FROM invites WHERE match_id=?", (m["id"],))}
+        for pid in (m["p1"], m["p2"]):
+            lead = db().execute("SELECT push_lead FROM players WHERE id=?", (pid,)).fetchone()["push_lead"]
+            if not lead or answers.get(pid) == "no" or not start - lead * 60 <= now < start:
+                continue
+            with db():
+                claimed = db().execute("INSERT OR IGNORE INTO push_sent(match_id,player_id,kind,key) VALUES (?,?,'soon',?)",
+                                       (m["id"], pid, f"{m['played']} {m['time']}")).rowcount
+            if claimed:
+                left = max(1, round((start - now) / 60))
+                left = f"{left} minutes" if left < 60 else f"{round(left / 60)} hour{'' if round(left / 60) == 1 else 's'}"
+                other = m["names"][1] if pid == m["p1"] else m["names"][0]
+                notify([pid], "soon", f"Tennis in {left}: time to get ready",
+                       f"Against {other} at {m['time']}" + (f", {m['place']}" if m["place"] else ""), f"/match/{m['id']}")
+
+
+# ---------- push ----------
+def push_send(sub, payload):
+    return push.send(DATA_DIR, sub, payload, mail.PUBLIC_URL)
+
+
+def notify(pids, kind, title, text, url):
+    """Push to every device of these players who want `kind`. Returns the player ids that got at least one."""
+    got = set()
+    if not push.enabled(mail.PUBLIC_URL):
+        return got
+    for pid in pids:
+        p = db().execute("SELECT push_off FROM players WHERE id=?", (pid,)).fetchone()
+        if not p or kind in p["push_off"].split(","):
+            continue
+        for sub in db().execute("SELECT * FROM push_subs WHERE player_id=?", (pid,)).fetchall():
+            result = push_send(dict(sub), {"title": title, "text": text, "url": url, "tag": kind})
+            with db():
+                if result == "ok":
+                    got.add(pid)
+                    db().execute("UPDATE push_subs SET last_ok=? WHERE id=?", (time.time(), sub["id"]))
+                elif result == "gone":
+                    db().execute("DELETE FROM push_subs WHERE id=?", (sub["id"],))
+    return got
+
+
+def skip_mail(rec, got):
+    """True if the player asked for no mail when a push arrives, and one did."""
+    return rec["id"] in got and not rec["push_mail"]
+
+
+@app.route("/push/key")
+def push_key():
+    if not push.enabled(mail.PUBLIC_URL):
+        abort(404)
+    return {"key": push.public_key(DATA_DIR)}
+
+
+@app.post("/push/subscribe")
+def push_subscribe():
+    if g.player is None or not push.enabled(mail.PUBLIC_URL):
+        abort(403)
+    f = request.form
+    endpoint, p256dh, auth_key = f.get("endpoint", ""), f.get("p256dh", ""), f.get("auth", "")
+    ok = (push.allowed(endpoint) and re.fullmatch(r"[A-Za-z0-9_\-]{20,200}={0,2}", p256dh)
+          and re.fullmatch(r"[A-Za-z0-9_\-]{10,100}={0,2}", auth_key))
+    if not ok:
+        return {"ok": False, "error": "This device cannot be used."}, 400
+    mine = db().execute("SELECT COUNT(*) FROM push_subs WHERE player_id=? AND endpoint<>?", (g.player["id"], endpoint)).fetchone()[0]
+    if mine >= 10 or not limiter.take((f"push:{g.player['id']}", 60, 10)):
+        return {"ok": False, "error": "Too many devices or tries."}, 429
+    with db():
+        db().execute("INSERT INTO push_subs(player_id,endpoint,p256dh,auth,agent,created) VALUES (?,?,?,?,?,?)"
+                     " ON CONFLICT(endpoint) DO UPDATE SET player_id=excluded.player_id, p256dh=excluded.p256dh,"
+                     " auth=excluded.auth", (g.player["id"], endpoint, p256dh, auth_key,
+                                             request.headers.get("User-Agent", "")[:120], time.time()))
+    return {"ok": True}
+
+
+@app.post("/push/unsubscribe")
+def push_unsubscribe():
+    if g.player is None:
+        abort(403)
+    with db():
+        db().execute("DELETE FROM push_subs WHERE player_id=? AND (endpoint=? OR id=?)",
+                     (g.player["id"], request.form.get("endpoint", ""), request.form.get("id", type=int)))
+    if request.form.get("back"):
+        return redirect(url_for("me"))
+    return {"ok": True}
+
+
+@app.post("/push/test")
+def push_test():
+    if g.player is None:
+        abort(403)
+    if not limiter.take((f"pushtest:{g.player['id']}", 30, 1)):
+        flash("Wait a little before testing again.")
+    else:
+        got = notify([g.player["id"]], "test", "Tennis", "This is a test notification.", "/me")
+        flash("A test notification was sent." if got else "Nothing could be sent. Turn notifications on for this device first.")
+    return redirect(url_for("me"))
+
+
+@app.post("/me/push")
+def push_settings():
+    if g.player is None:
+        abort(403)
+    f = request.form
+    off = ",".join(k for k in PUSH_KINDS if not f.get(f"k_{k}"))
+    lead = f.get("lead", type=int)
+    if lead not in PUSH_LEADS:
+        lead = 60
+    with db():
+        db().execute("UPDATE players SET push_off=?, push_lead=?, push_mail=? WHERE id=?",
+                     (off, lead, int(bool(f.get("also_mail"))), g.player["id"]))
+    flash("Saved.")
+    return redirect(url_for("me"))
 
 
 # ---------- date proposals ----------
@@ -1537,10 +1704,14 @@ def proposal_new():
             if old and {old["p1"], old["p2"]} == {p1, p2} and can_edit(old):
                 replaced = old["played"]
                 cancel_planned(old["id"])
+            who = display(g.player) if g.player else "The admin"
+            for other in (x for x in (p1, p2) if x != me):
+                notify([other], "answer", f"Which day works? {prop['names'][0]} - {prop['names'][1]}",
+                       f"{who} suggests {len(dates)} day{'' if len(dates) == 1 else 's'}." +
+                       (" The planned game is cancelled." if replaced else ""), f"/p/{prop_token(pid, other)}")
             if mail.enabled():
                 recs = db().execute("SELECT * FROM players WHERE id IN (?,?) AND id<>? AND email<>''",
                                     (p1, p2, me)).fetchall()
-                who = display(g.player) if g.player else "The admin"
                 if recs:
                     report(mail.send([proposal_mail(prop, r, "new", who, replaced) for r in recs]), len(recs), "The suggestion")
             return redirect(url_for("proposal_view", pid=pid))
@@ -1586,8 +1757,13 @@ def save_answers(prop, who, form):
     prop = load_proposal(prop["id"])
     # Tell the others (not more than once a minute).
     others = [x for x in (prop["p1"], prop["p2"]) if x != who]
-    if mail.enabled() and limiter.take((f"proposal:{prop['id']}:{who}", 60, 1)):
-        name = players()[who]
+    name = players()[who]
+    if limiter.take((f"proposal:{prop['id']}:{who}", 60, 1)):
+        for other in others:
+            good = sum(d["works"] for d in prop["dates"])
+            notify([other], "answer", f"{name} answered", f"{good} day{'' if good == 1 else 's'} work for both.",
+                   f"/p/{prop_token(prop['id'], other)}")
+    if mail.enabled() and limiter.take((f"proposal-mail:{prop['id']}:{who}", 60, 1)):
         recs = db().execute(f"SELECT * FROM players WHERE id IN ({','.join('?' * len(others))}) AND email<>''", others).fetchall()
         if recs:
             mail.send([proposal_mail(prop, r, "answers", name) for r in recs])
@@ -1716,7 +1892,7 @@ def tick(now=None):
     now = now or time.time()
     with app.app_context():
         backup()
-        if not mail.enabled():
+        if not (mail.enabled() or push.enabled(mail.PUBLIC_URL)):
             return
         for r in db().execute("SELECT id FROM matches WHERE winner IS NOT NULL AND finished_at>0 AND result_sent=0 AND finished_at<=?",
                               (now - RESULT_DELAY,)).fetchall():
@@ -1728,6 +1904,8 @@ def tick(now=None):
             tomorrow = (local.date() + dt.timedelta(days=1)).isoformat()
             for r in db().execute("SELECT id FROM matches WHERE planned=1 AND played=? AND day_reminded=0", (tomorrow,)).fetchall():
                 send_day_before(get_match(r["id"]))
+        if push.enabled(mail.PUBLIC_URL):
+            send_soon(now)
 
 
 def loop():
