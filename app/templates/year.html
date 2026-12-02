@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block body %}
-<h1>Året i tennis{{ ' ' ~ year if year }}</h1>
+<h1>Year in review{{ ' ' ~ year if year }}</h1>
 {% if not years %}<p class="muted">The year in review appears after the first finished match.</p>
 {% else %}
 <form method="get" class="row">

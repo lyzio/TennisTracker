@@ -1074,7 +1074,7 @@ class Web(unittest.TestCase):
         self.post(ake, f"/match/{mid}/kind", surface="clay")
         year = str(dt.date.today().year)
         page = ake.get("/year").text                                        # logged in as Åke: his year
-        self.assertIn(f"Året i tennis {year}", page)
+        self.assertIn(f"Year in review {year}", page)
         self.assertIn("Matches played", page)
         self.assertIn("Longest win streak", page)
         self.assertIn("Bo <small>(1 matches, 1 – 0)", page.replace("\n", " ").replace("  ", " "))

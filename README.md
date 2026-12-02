@@ -23,7 +23,7 @@ the screenshots come from `python tools/screenshots.py`, with invented data).
 * "I can't come" (cancels the game and suggests new days), saved places (a place typed in any case, with extra spaces or hyphens uses the saved spelling; a likely typo gets a "Did you mean ...?"; the admin can merge old spellings), court cost with a running balance, surface and match type.
 * Links to recordings on each match.
 * Head-to-head between any two players, a table and a who-beats-whom grid.
-* Elo rating next to win % in the standings, "Året i tennis" (a player's year: matches, streak, most played opponent, win %
+* Elo rating next to win % in the standings, "Year in review" (a player's year: matches, streak, most played opponent, win %
   per surface), and milestones after a match ("10th meeting", "first win over X in 7 matches", "longest match").
 * On a finished match: up to 4 pictures (shrunk in the phone, location and camera data removed on the server, shown only to
   logged-in players), emoji reactions, short comments (200 characters, 30 per match), and badges (Bagel, Perfect match,

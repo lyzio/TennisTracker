@@ -1512,7 +1512,7 @@ def stats_page():
 
 @app.route("/year")
 def year_page():
-    """Året i tennis: one player's year."""
+    """Year in review: one player's year."""
     names, everything = players(), finished()
     years = sorted({m["played"][:4] for m in everything}, reverse=True)
     year = request.args.get("year", "")
