@@ -120,7 +120,7 @@ def calendar_of(msg):
 class Web(unittest.TestCase):
     def setUp(self):
         web.limiter.clear()
-        for t in ("year_sent", "push_sent", "push_subs", "proposal_answers", "proposal_dates", "proposals", "invites"):
+        for t in ("series", "year_sent", "push_sent", "push_subs", "proposal_answers", "proposal_dates", "proposals", "invites"):
             q("delete from " + t)
         q("delete from matches")
         q("delete from places")
@@ -940,6 +940,44 @@ class Web(unittest.TestCase):
         self.assertIn("/login", web.app.test_client().get(f"/match/{mid}/card.png").location)
         _, planned = self.new(ake, "Åke", "Bo", action="plan", time="18:00")
         self.assertEqual(ake.get(f"/match/{planned}/card.png").status_code, 400)
+
+    def test_repeating_game(self):
+        ake, bo = self.login("Åke"), self.login("Bo")
+        start = dt.date.today() + dt.timedelta(days=2)
+        _, mid = self.new(ake, "Åke", "Bo", action="plan", played=start.isoformat(), time="18:00", place="Hall 2")
+        self.assertIn("Repeat this game", ake.get(f"/match/{mid}").text)
+        self.assertEqual(self.post(self.login("Cia"), f"/match/{mid}/repeat", every="1").status_code, 403)
+        self.post(ake, f"/match/{mid}/repeat", every="1")
+        days = [r[0] for r in q("select played from matches where series_id>0 order by played")]
+        self.assertEqual(days, [(start + dt.timedelta(weeks=k)).isoformat() for k in range(1, 5)])
+        self.assertEqual(q("select distinct time, place, p1, p2 from matches where series_id>0"),
+                         [("18:00", "Hall 2", self.ids["Åke"], self.ids["Bo"])])
+        self.assertEqual(len([m for m in self.sent if m["Subject"].startswith("Invitation")]), 8)   # both players, one per game
+        with web.app.app_context():
+            self.assertEqual(web.extend_series(), 0)                              # nothing to add yet
+        first = q("select id from matches where series_id>0 order by played")[0][0]
+        self.post(ake, f"/match/{first}/delete", sure="1")                        # a cancelled game stays cancelled
+        with web.app.app_context():
+            self.assertEqual(web.extend_series(), 1)
+        days = [r[0] for r in q("select played from matches where series_id>0 order by played")]
+        self.assertEqual(days[0], (start + dt.timedelta(weeks=2)).isoformat())
+        self.assertEqual(days[-1], (start + dt.timedelta(weeks=5)).isoformat())
+        # a game played and finished makes room for the next one
+        q("update matches set planned=0, winner=0, sets='[]' where id=(select min(id) from matches where series_id>0)")
+        with web.app.app_context():
+            self.assertEqual(web.extend_series(dt.date.today()), 1)
+        (sid,) = q("select id from series")[0]
+        self.post(bo, "/series", id=str(sid), act="pause")
+        self.assertEqual(q("select paused from series"), [(1,)])
+        before = q("select count(*) from matches")[0][0]
+        q("delete from matches where series_id>0 and id=(select min(id) from matches where series_id>0)")
+        with web.app.app_context():
+            self.assertEqual(web.extend_series(), 0)                              # paused: nothing new
+        self.assertEqual(self.post(self.login("Cia"), "/series", id=str(sid), act="stop").status_code, 403)
+        self.post(bo, "/series", id=str(sid), act="stop")
+        self.assertEqual(q("select count(*) from series"), [(0,)])
+        self.assertGreater(before, 3)
+        self.assertEqual(q("select count(*) from matches where series_id>0"), [(0,)])    # games stay, the link goes
 
     def jpeg(self, extra=b""):
         # SOI, APP0, an EXIF segment with a GPS-like payload, a comment, then scan data and EOI

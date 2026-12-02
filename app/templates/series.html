@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>Repeating games</h1>
+<p class="muted">A repeating game keeps the next {{ ahead }} games planned for you, with invitations. A game you cancel is skipped and the series goes on. Make one from any match: open it and choose “Repeat this game”.</p>
+{% for r in rows %}
+<div class="card">
+  <p><b>{{ r.names[0] }} – {{ r.names[1] }}</b><br>
+  {{ r.every_text|capitalize }} on {{ r.weekday }}{{ ' at ' ~ r.time if r.time }}{{ ' · ' ~ r.place if r.place }}{{ ' · paused' if r.paused }}</p>
+  <p class="muted">{% if nexts[r.id] %}Next: <a href="{{ url_for('match', mid=nexts[r.id].id) }}">{{ nexts[r.id].played }}{{ ' ' ~ nexts[r.id].time if nexts[r.id].time }}</a>{% else %}No game planned right now.{% endif %}</p>
+  <form method="post" class="row"><input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ r.id }}">
+    {% if r.paused %}<button name="act" value="resume">Resume</button>{% else %}<button name="act" value="pause">Pause</button>{% endif %}
+    <button name="act" value="stop">Stop</button>
+  </form>
+</div>
+{% else %}<p class="muted">No repeating games yet.</p>{% endfor %}
+{% endblock %}

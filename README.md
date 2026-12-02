@@ -32,6 +32,8 @@ the screenshots come from `python tools/screenshots.py`, with invented data).
   rivalry, racket of the year, time on court). Each player can switch it off under Me; the admin can send it early from /admin.
 * "Share the result as a picture" on a finished match: a square result card (drawn on the server with Pillow and the Inter
   font, see `app/fonts`) for a chat; the phone's share sheet opens where the browser supports it.
+* Repeating games: "Repeat this game" on a match keeps the next 4 games planned (every week or every second week, same
+  weekday, time, place and format) with an invitation for each. A cancelled game is skipped; pause or stop it under Me.
 * Calendar subscription: under Me, a secret link adds your planned games to your phone's calendar (they move and disappear by
   themselves). A new link stops the old one.
 * Playing time: matches scored point by point show how long they took and the longest game; the stats page lists the longest matches.

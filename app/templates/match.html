@@ -32,6 +32,15 @@
 {% endif %}
 <a class="button" href="{{ url_for('match_calendar', mid=m.id) }}">Add to calendar</a>
 <p><a href="{{ url_for('stats_page', a=m.p1, b=m.p2) }}">Head-to-head: {{ m.names[0] }} vs {{ m.names[1] }}</a></p>
+{% if can_edit(m) and not m.series_id and (m.planned or m.winner is not none) %}
+<details><summary>Repeat this game</summary>
+<form method="post" action="{{ url_for('repeat_match', mid=m.id) }}">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <label>How often <select name="every">{% for k, t in SERIES_EVERY.items() %}<option value="{{ k }}">{{ t|capitalize }}</option>{% endfor %}</select></label>
+  <p class="muted">Same weekday, time, place and format as this game. The next games are planned for you and the other player gets an invitation for each. You can pause or stop it under <a href="{{ url_for('series_page') }}">Repeating games</a>.</p>
+  <button class="primary">Repeat this game</button>
+</form></details>
+{% elif m.series_id %}<p class="muted">Part of a <a href="{{ url_for('series_page') }}">repeating game</a>.</p>{% endif %}
 <h2>Details</h2>
 <p class="muted">
   {% for pid, name, key in [(m.p1, m.names[0], 'racket1'), (m.p2, m.names[1], 'racket2')] %}
@@ -165,6 +174,15 @@
 </form>
 </details>
 {% endif %}
+{% if can_edit(m) and not m.series_id and (m.planned or m.winner is not none) %}
+<details><summary>Repeat this game</summary>
+<form method="post" action="{{ url_for('repeat_match', mid=m.id) }}">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <label>How often <select name="every">{% for k, t in SERIES_EVERY.items() %}<option value="{{ k }}">{{ t|capitalize }}</option>{% endfor %}</select></label>
+  <p class="muted">Same weekday, time, place and format as this game. The next games are planned for you and the other player gets an invitation for each. You can pause or stop it under <a href="{{ url_for('series_page') }}">Repeating games</a>.</p>
+  <button class="primary">Repeat this game</button>
+</form></details>
+{% elif m.series_id %}<p class="muted">Part of a <a href="{{ url_for('series_page') }}">repeating game</a>.</p>{% endif %}
 <h2>Details</h2>
 <p class="muted">
   {% for pid, name, key in [(m.p1, m.names[0], 'racket1'), (m.p2, m.names[1], 'racket2')] %}

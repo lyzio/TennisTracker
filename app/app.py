@@ -48,6 +48,9 @@ PUSH_KINDS = {"result": "The result of a match", "book": "Reminder to book the n
 PUSH_LEADS = {0: "Off", 30: "30 minutes before", 60: "1 hour before", 120: "2 hours before", 180: "3 hours before"}
 DURATIONS = {30: "30 min", 45: "45 min", 60: "1 hour", 75: "1 h 15 min", 90: "1 h 30 min", 105: "1 h 45 min",
              120: "2 hours", 150: "2 h 30 min", 180: "3 hours"}
+SERIES_AHEAD = 4        # planned games a repeating game keeps ready
+SERIES_EVERY = {1: "every week", 2: "every second week"}
+MAX_SERIES = 10         # per pair
 SIMILAR_PLACE = 0.85  # how alike (0-1) a typed place must be to a saved one to ask "did you mean ...?"
 CURRENCY = os.environ.get("CURRENCY", "kr").strip()[:5]
 # The licence (AGPL-3.0) asks that the people using a modified version can get its source: change this then.
@@ -93,6 +96,15 @@ CREATE TABLE IF NOT EXISTS push_sent (
   match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
   player_id INTEGER NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL,
   PRIMARY KEY (match_id, player_id, kind, key));
+CREATE TABLE IF NOT EXISTS series (
+  id INTEGER PRIMARY KEY,
+  p1 INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+  p2 INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+  creator INTEGER, every INTEGER NOT NULL, last_day TEXT NOT NULL, time TEXT NOT NULL DEFAULT '',
+  place TEXT NOT NULL DEFAULT '', duration INTEGER NOT NULL DEFAULT 60,
+  best_of INTEGER NOT NULL, games INTEGER NOT NULL, noad INTEGER NOT NULL, mtb INTEGER NOT NULL,
+  next_by TEXT NOT NULL DEFAULT 'loser', remind_days INTEGER NOT NULL DEFAULT 7,
+  surface TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT '', paused INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS match_photos (
   id INTEGER PRIMARY KEY, match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
   player_id INTEGER NOT NULL, created REAL NOT NULL);
@@ -129,7 +141,7 @@ CREATE TABLE IF NOT EXISTS proposal_answers (
 
 # Columns added after the first version; older databases get them on start.
 ADDED = {
-    "matches": {"planned": "INTEGER NOT NULL DEFAULT 0", "time": "TEXT NOT NULL DEFAULT ''",
+    "matches": {"series_id": "INTEGER NOT NULL DEFAULT 0", "planned": "INTEGER NOT NULL DEFAULT 0", "time": "TEXT NOT NULL DEFAULT ''",
                 "place": "TEXT NOT NULL DEFAULT ''", "uid": "TEXT NOT NULL DEFAULT ''",
                 "sequence": "INTEGER NOT NULL DEFAULT 0", "booked_by": "INTEGER",
                 "next_by": "TEXT NOT NULL DEFAULT 'loser'", "remind_days": "INTEGER NOT NULL DEFAULT 7",
@@ -259,7 +271,7 @@ def saved_places():
 
 app.jinja_env.globals.update(csrf_token=csrf_token, can_edit=can_edit, mail_enabled=mail.enabled,
                              NEXT_BY=NEXT_BY, REMIND_DAYS=REMIND_DAYS, SURFACES=SURFACES, KINDS=KINDS,
-                             money=money, cents_input=cents_input, clock_span=clock_span, DURATIONS=DURATIONS, saved_places=saved_places, similar_place=lambda *a: similar_place(*a), SOURCE_URL=SOURCE_URL, PUSH_KINDS=PUSH_KINDS, PUSH_LEADS=PUSH_LEADS)
+                             money=money, cents_input=cents_input, clock_span=clock_span, DURATIONS=DURATIONS, saved_places=saved_places, similar_place=lambda *a: similar_place(*a), SERIES_EVERY=SERIES_EVERY, SOURCE_URL=SOURCE_URL, PUSH_KINDS=PUSH_KINDS, PUSH_LEADS=PUSH_LEADS)
 
 
 def safe_next(path):
@@ -1058,8 +1070,7 @@ def result_card(mid):
     everything = finished()
     earned = stats.badges(m, everything)
     lines = [f"{stats.BADGES[k][1]}: {m['names'][side]}" for side in (0, 1) for k in earned[side]]
-    host = urlsplit(mail.PUBLIC_URL).hostname or ""
-    png = card.result_card(m, lines, host)
+    png = card.result_card(m, lines)
     return Response(png, mimetype="image/png",
                     headers={"Content-Disposition": f'inline; filename="tennis-{m["played"]}.png"'})
 
@@ -1871,6 +1882,118 @@ def match_ics(m):
                          f"Tennis: {m['names'][0]} - {m['names'][1]}", m["place"], m["note"], minutes=m["duration"])
 
 
+# ---------- repeating games ----------
+def series_view(r):
+    names = players()
+    return dict(r, names=[names[r["p1"]], names[r["p2"]]],
+                weekday=stats.WEEKDAYS[dt.date.fromisoformat(r["last_day"]).weekday()],
+                every_text=SERIES_EVERY[r["every"]])
+
+
+def can_edit_series(r):
+    return g.admin or (g.player is not None and g.player["id"] in (r["p1"], r["p2"]))
+
+
+def invite_quietly(mid, sender):
+    """send_invites without a page around it: for games the app plans by itself."""
+    if not mail.enabled():
+        return
+    m = get_match(mid)
+    recs = db().execute("SELECT * FROM players WHERE id IN (?,?) AND email<>''", (m["p1"], m["p2"])).fetchall()
+    if not recs:
+        return
+    with db():
+        if not m["uid"]:
+            db().execute("UPDATE matches SET uid=? WHERE id=?", ("tennis-" + secrets.token_hex(12), mid))
+        for r in recs:
+            db().execute("INSERT OR IGNORE INTO invites(match_id,player_id,nonce,sent) VALUES (?,?,?,?)",
+                         (mid, r["id"], secrets.token_hex(8), time.time()))
+        if sender:
+            db().execute("UPDATE invites SET answer='yes' WHERE match_id=? AND player_id=?", (mid, sender))
+    m = get_match(mid)
+    rows = invitees(mid)
+    mail.send([invite_mail(m, i, "invited") for i in rows])
+    push_invites(m, rows, "invited", sender)
+
+
+def extend_series(today=None):
+    """Keep SERIES_AHEAD planned games ready for every repeating game that is not paused. Past days are skipped,
+    a game that was cancelled stays cancelled (the series moves on to the next date)."""
+    today = today or dt.date.today()
+    made = 0
+    for s in db().execute("SELECT * FROM series WHERE paused=0").fetchall():
+        planned = db().execute("SELECT COUNT(*) FROM matches WHERE series_id=? AND planned=1 AND played>=?",
+                               (s["id"], today.isoformat())).fetchone()[0]
+        last = dt.date.fromisoformat(s["last_day"])
+        step = dt.timedelta(weeks=s["every"])
+        while planned < SERIES_AHEAD:
+            last += step
+            if last < today:
+                continue
+            with db():
+                mid = db().execute(
+                    "INSERT INTO matches(p1,p2,played,time,place,note,best_of,games,noad,mtb,first_server,sets,winner,live,planned,"
+                    "next_by,remind_days,booked_by,surface,kind,racket1,racket2,duration,series_id)"
+                    " VALUES (?,?,?,?,?,'',?,?,?,?,0,'[]',NULL,0,1,?,?,?,?,?,?,?,?,?)",
+                    (s["p1"], s["p2"], last.isoformat(), s["time"], s["place"], s["best_of"], s["games"], s["noad"],
+                     s["mtb"], s["next_by"], s["remind_days"], s["creator"], s["surface"], s["kind"],
+                     default_racket(s["p1"]), default_racket(s["p2"]), s["duration"], s["id"])).lastrowid
+                db().execute("UPDATE series SET last_day=? WHERE id=?", (last.isoformat(), s["id"]))
+            invite_quietly(mid, s["creator"])
+            planned += 1
+            made += 1
+        with db():
+            db().execute("UPDATE series SET last_day=? WHERE id=?", (last.isoformat(), s["id"]))
+    return made
+
+
+@app.post("/match/<int:mid>/repeat")
+def repeat_match(mid):
+    m = get_match(mid, edit=True)
+    every = request.form.get("every", type=int)
+    if every not in SERIES_EVERY:
+        abort(400)
+    if db().execute("SELECT COUNT(*) FROM series WHERE (p1=? AND p2=?) OR (p1=? AND p2=?)",
+                    (m["p1"], m["p2"], m["p2"], m["p1"])).fetchone()[0] >= MAX_SERIES:
+        flash(f"At most {MAX_SERIES} repeating games per pair.")
+        return redirect(url_for("match", mid=mid))
+    with db():
+        sid = db().execute(
+            "INSERT INTO series(p1,p2,creator,every,last_day,time,place,duration,best_of,games,noad,mtb,next_by,remind_days,"
+            "surface,kind,created) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (m["p1"], m["p2"], g.player["id"] if g.player else None, every, m["played"], m["time"], m["place"],
+             m["duration"], m["best_of"], m["games"], m["noad"], m["mtb"], m["next_by"], m["remind_days"],
+             m["surface"], m["kind"], time.time())).lastrowid
+    made = extend_series()
+    flash(f"Repeating game made: {made} planned games are ready.")
+    return redirect(url_for("series_page"))
+
+
+@app.route("/series", methods=["GET", "POST"])
+def series_page():
+    if request.method == "POST":
+        row = db().execute("SELECT * FROM series WHERE id=?", (request.form.get("id", type=int),)).fetchone()
+        if not row or not can_edit_series(row):
+            abort(403)
+        act = request.form.get("act")
+        with db():
+            if act == "stop":
+                db().execute("DELETE FROM series WHERE id=?", (row["id"],))
+                db().execute("UPDATE matches SET series_id=0 WHERE series_id=?", (row["id"],))
+            elif act in ("pause", "resume"):
+                db().execute("UPDATE series SET paused=? WHERE id=?", (int(act == "pause"), row["id"]))
+        if act == "resume":
+            extend_series()
+        flash({"stop": "Stopped. The games already planned stay.", "pause": "Paused. No new games are planned.",
+               "resume": "Resumed."}.get(act, "Saved."))
+        return redirect(url_for("series_page"))
+    rows = [series_view(r) for r in db().execute("SELECT * FROM series ORDER BY id")
+            if g.admin or (g.player and g.player["id"] in (r["p1"], r["p2"]))]
+    nexts = {r["id"]: db().execute("SELECT id, played, time FROM matches WHERE series_id=? AND planned=1 AND played>=?"
+                                   " ORDER BY played LIMIT 1", (r["id"], dt.date.today().isoformat())).fetchone() for r in rows}
+    return render_template("series.html", rows=rows, nexts=nexts, ahead=SERIES_AHEAD)
+
+
 @app.route("/cal/<token>.ics")
 def calendar_feed(token):
     """A player's planned games as a calendar to subscribe to. The secret link is the login."""
@@ -2400,6 +2523,7 @@ def tick(now=None):
     with app.app_context():
         backup()
         offsite_tick()
+        extend_series(dt.datetime.fromtimestamp(now, mail.TZ).date())
         if not (mail.enabled() or push.enabled(mail.PUBLIC_URL)):
             return
         for r in db().execute("SELECT id FROM matches WHERE winner IS NOT NULL AND finished_at>0 AND result_sent=0 AND finished_at<=?",
