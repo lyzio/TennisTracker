@@ -31,6 +31,17 @@ def valid_address(a):
 LOGO = (Path(__file__).parent / "static" / "logo-mail.png").read_bytes()
 
 
+def feed(name, events):
+    """One calendar with many events, for a subscription. `events` are argument tuples for calendar()."""
+    body = []
+    for args in events:
+        text = calendar(*args)
+        body.append(text[text.index("BEGIN:VEVENT"):text.index("END:VEVENT") + len("END:VEVENT")])
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//TennisTracker//EN", "METHOD:PUBLISH",
+             f"X-WR-CALNAME:{_escape(name)}", "REFRESH-INTERVAL;VALUE=DURATION:PT6H", "X-PUBLISHED-TTL:PT6H"]
+    return "\r\n".join(map(_fold, lines)) + "\r\n" + "\r\n".join(body + ["END:VCALENDAR"]) + "\r\n"
+
+
 def message(to, subject, text, ics=None, cancel=False, html=None):
     """`html` is a function that gets the logo's Content-ID and returns the page."""
     m = EmailMessage()

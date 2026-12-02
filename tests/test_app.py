@@ -906,6 +906,28 @@ class Web(unittest.TestCase):
         bodies = [m.get_body(("plain",)).get_content() for m in self.sent]
         self.assertTrue(any("Åke's first win over Bo, in 2 matches." in b for b in bodies))
 
+    def test_calendar_subscription(self):
+        ake, bo = self.login("Åke"), self.login("Bo")
+        _, mid = self.new(ake, "Åke", "Bo", action="plan", played=self.day(-3), time="18:30", place="Hall 2")
+        _, other = self.new(self.login("Bo"), "Bo", "Cia", action="plan", played=self.day(-4), time="19:00")
+        self.assertEqual(web.app.test_client().get("/cal/" + "x" * 30 + ".ics").status_code, 404)
+        self.post(ake, "/me/calendar")
+        (token,) = q("select cal_token from players where name='Åke'")[0]
+        self.assertGreater(len(token), 30)
+        feed = web.app.test_client().get(f"/cal/{token}.ics")                 # no login needed
+        self.assertEqual(feed.mimetype, "text/calendar")
+        text = feed.get_data(as_text=True)
+        self.assertEqual(text.count("BEGIN:VEVENT"), 1)                         # only Åke's own game
+        self.assertIn("Tennis: Åke - Bo", text)
+        self.assertIn("LOCATION:Hall 2", text)
+        self.assertIn("X-WR-CALNAME", text)
+        self.assertIn(token, ake.get("/me").text)
+        self.post(ake, "/me/calendar")                                          # a new link kills the old one
+        self.assertEqual(web.app.test_client().get(f"/cal/{token}.ics").status_code, 404)
+        self.post(ake, "/me/calendar", act="remove")
+        self.assertEqual(q("select cal_token from players where name='Åke'"), [("",)])
+        self.post(ake, f"/match/{mid}/delete", sure="1")
+
     def jpeg(self, extra=b""):
         # SOI, APP0, an EXIF segment with a GPS-like payload, a comment, then scan data and EOI
         exif = b"\xff\xe1" + (len(b"Exif GPS 59.3,18.0") + 2).to_bytes(2, "big") + b"Exif GPS 59.3,18.0"

@@ -146,7 +146,7 @@ ADDED = {
                 "token_expires": "REAL NOT NULL DEFAULT 0",
                 "full_name": "TEXT NOT NULL DEFAULT ''", "push_off": "TEXT NOT NULL DEFAULT ''",
                 "push_lead": "INTEGER NOT NULL DEFAULT 60", "push_mail": "INTEGER NOT NULL DEFAULT 1",
-                "year_mail": "INTEGER NOT NULL DEFAULT 1"},
+                "year_mail": "INTEGER NOT NULL DEFAULT 1", "cal_token": "TEXT NOT NULL DEFAULT ''"},
 }
 MAX_LINKS = 10
 ADMIN_HOURS = 12
@@ -221,7 +221,7 @@ def close_db(_):
 limiter = auth.Limiter()
 # "admin" checks for the admin session itself and sends others to the password page.
 PUBLIC = {"static", "health", "manifest", "service_worker", "login", "admin", "admin_login", "forgot", "set_pin", "rsvp",
-          "proposal_token"}
+          "proposal_token", "calendar_feed"}
 
 
 def csrf_token():
@@ -494,7 +494,8 @@ def me():
                         " ORDER BY retired, name", (p["id"],)).fetchall()
     on = push.enabled(mail.PUBLIC_URL)
     devices = db().execute("SELECT * FROM push_subs WHERE player_id=? ORDER BY created", (p["id"],)).fetchall() if on else []
-    return render_template("me.html", p=p, gear=gear, badge_totals=stats.badge_totals(p["id"], finished()), BADGES=stats.BADGES,
+    feed_url = f"{request.url_root.rstrip('/')}/cal/{p['cal_token']}.ics" if p["cal_token"] else ""
+    return render_template("me.html", feed_url=feed_url, p=p, gear=gear, badge_totals=stats.badge_totals(p["id"], finished()), BADGES=stats.BADGES,
                             today=dt.date.today().isoformat(), push_on=on, devices=devices,
                            push_off=p["push_off"].split(","))
 
@@ -1854,6 +1855,36 @@ def match_ics(m):
     host = urlsplit(mail.PUBLIC_URL).hostname or request.host.split(":")[0] if request else "tennis"
     return mail.calendar(f"{m['uid']}@{host}", m["sequence"], m["played"], m["time"],
                          f"Tennis: {m['names'][0]} - {m['names'][1]}", m["place"], m["note"], minutes=m["duration"])
+
+
+@app.route("/cal/<token>.ics")
+def calendar_feed(token):
+    """A player's planned games as a calendar to subscribe to. The secret link is the login."""
+    row = db().execute("SELECT * FROM players WHERE cal_token=? AND cal_token<>''", (token,)).fetchone() \
+        if 20 <= len(token) <= 80 else None
+    if row is None:
+        abort(404)
+    since = (dt.date.today() - dt.timedelta(days=7)).isoformat()
+    events = []
+    for r in db().execute("SELECT * FROM matches WHERE planned=1 AND (p1=? OR p2=?) AND played>=? ORDER BY played, time",
+                          (row["id"], row["id"], since)).fetchall():
+        m = load(r, players())
+        match_ics(m)                                   # gives the game its stable id if it has none yet
+        host = urlsplit(mail.PUBLIC_URL).hostname or request.host.split(":")[0]
+        events.append((f"{m['uid']}@{host}", m["sequence"], m["played"], m["time"],
+                       f"Tennis: {m['names'][0]} - {m['names'][1]}", m["place"], m["note"], False, m["duration"]))
+    return Response(mail.feed(f"Tennis ({display(row)})", events), mimetype="text/calendar")
+
+
+@app.post("/me/calendar")
+def calendar_link():
+    if g.player is None:
+        abort(403)
+    token = "" if request.form.get("act") == "remove" else secrets.token_urlsafe(32)
+    with db():
+        db().execute("UPDATE players SET cal_token=? WHERE id=?", (token, g.player["id"]))
+    flash("The calendar link was removed." if not token else "New calendar link made. Add it to your calendar app.")
+    return redirect(url_for("me") + "#calendar")
 
 
 @app.route("/match/<int:mid>/calendar.ics")
