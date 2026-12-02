@@ -44,6 +44,8 @@ PUSH_LEADS = {0: "Off", 30: "30 minutes before", 60: "1 hour before", 120: "2 ho
 DURATIONS = {30: "30 min", 45: "45 min", 60: "1 hour", 75: "1 h 15 min", 90: "1 h 30 min", 105: "1 h 45 min",
              120: "2 hours", 150: "2 h 30 min", 180: "3 hours"}
 CURRENCY = os.environ.get("CURRENCY", "kr").strip()[:5]
+# The licence (AGPL-3.0) asks that the people using a modified version can get its source: change this then.
+SOURCE_URL = os.environ.get("SOURCE_URL", "https://github.com/lyzio/TennisTracker").strip()
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS players (
@@ -239,7 +241,7 @@ def saved_places():
 
 app.jinja_env.globals.update(csrf_token=csrf_token, can_edit=can_edit, mail_enabled=mail.enabled,
                              NEXT_BY=NEXT_BY, REMIND_DAYS=REMIND_DAYS, SURFACES=SURFACES, KINDS=KINDS,
-                             money=money, cents_input=cents_input, clock_span=clock_span, DURATIONS=DURATIONS, saved_places=saved_places, PUSH_KINDS=PUSH_KINDS, PUSH_LEADS=PUSH_LEADS)
+                             money=money, cents_input=cents_input, clock_span=clock_span, DURATIONS=DURATIONS, saved_places=saved_places, SOURCE_URL=SOURCE_URL, PUSH_KINDS=PUSH_KINDS, PUSH_LEADS=PUSH_LEADS)
 
 
 def safe_next(path):

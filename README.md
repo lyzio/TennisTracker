@@ -174,6 +174,14 @@ Without the app, any computer with the free [age](https://age-encryption.org) to
 * Player login stays 90 days, admin 12 hours. Wrong guesses are limited: 5 per 15 minutes and 20 per day per player.
 * Save as app: Android/Chrome shows a button; on iPhone use Share → Add to Home Screen.
 
+## Licence
+
+TennisTracker is free software under the **GNU Affero General Public License v3.0** (see `LICENSE`). You may use, change and host it
+yourself. If you run a changed version for other people over a network, the AGPL asks you to offer them your source code:
+set `SOURCE_URL` in `tennis.env` to where it is, and the "Source code" link in the page footer points there.
+
+Found a bug or have an idea? Open an issue at https://github.com/lyzio/TennisTracker/issues.
+
 ## Development
 
 ```bash

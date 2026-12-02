@@ -1,4 +1,5 @@
 FROM docker.io/library/python:3.13-slim-trixie
+LABEL org.opencontainers.image.source="https://github.com/lyzio/TennisTracker" org.opencontainers.image.licenses="AGPL-3.0-only"
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY requirements.txt .

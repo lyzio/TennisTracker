@@ -75,3 +75,5 @@ nav a.brand img{display:block;border-radius:8px;box-shadow:0 0 0 1px #ffffff40}
 .chart{width:100%;height:auto;display:block;margin:8px 0}
 .chart .a{stroke:#14432f;fill:none;stroke-width:2.5}
 .chart .b{stroke:#b5482a;fill:none;stroke-width:2.5;stroke-dasharray:6 3}
+
+.source{margin-top:24px;font-size:.85em;text-align:center}

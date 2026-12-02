@@ -34,6 +34,7 @@
   <input type="hidden" name="csrf" value="{{ csrf_token() }}"><button class="link">Log out {{ 'admin' if g.admin else display(g.player) }}</button>
 </form>
 {% endif %}
+<p class="muted source">Free software (AGPL-3.0) · <a href="{{ SOURCE_URL }}">Source code</a></p>
 </main>
 </body>
 </html>

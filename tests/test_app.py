@@ -904,6 +904,17 @@ class Web(unittest.TestCase):
         bodies = [m.get_body(("plain",)).get_content() for m in self.sent]
         self.assertTrue(any("Åke's first win over Bo, in 2 matches." in b for b in bodies))
 
+    def test_licence_and_source_link_in_the_footer(self):
+        page = web.app.test_client().get("/login").text
+        self.assertIn("AGPL-3.0", page)
+        self.assertIn('<a href="https://github.com/lyzio/TennisTracker">Source code</a>', page)
+        with mock.patch.object(web, "SOURCE_URL", "https://git.example.org/me/tennis"):
+            web.app.jinja_env.globals["SOURCE_URL"] = web.SOURCE_URL
+            try:
+                self.assertIn("https://git.example.org/me/tennis", web.app.test_client().get("/login").text)
+            finally:
+                web.app.jinja_env.globals["SOURCE_URL"] = "https://github.com/lyzio/TennisTracker"
+
     def test_year_page(self):
         ake = self.login("Åke")
         self.assertIn("appears after the first finished match", ake.get("/year").text)
