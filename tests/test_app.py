@@ -669,6 +669,27 @@ class Web(unittest.TestCase):
         self.assertIn('addEventListener("push"', js)
         self.assertIn("notificationclick", js)
 
+    def test_yearly_court_costs_with_turns(self):
+        ake, bo = self.login("Åke"), self.login("Bo")
+        a, b = self.ids["Åke"], self.ids["Bo"]
+        _, m1 = self.finish_match(ake, "Åke", "Bo")
+        _, m2 = self.finish_match(ake, "Åke", "Bo")
+        _, m3 = self.finish_match(ake, "Åke", "Bo")
+        self.post(ake, f"/match/{m1}/cost", amount="300", paid_by=str(a))
+        self.post(ake, f"/match/{m2}/cost", amount="200", paid_by=str(b))
+        self.post(ake, f"/match/{m3}/cost", amount="100", paid_by=str(a))
+        self.post(ake, "/money", a=str(a), b=str(b))                       # settled: still counts in the year
+        with web.app.app_context():
+            y = web.yearly_costs()
+        self.assertEqual(len(y), 1)
+        self.assertEqual((y[0]["n"], y[0]["total"], y[0]["paid"], y[0]["diff"], y[0]["next"]), (3, 60000, (40000, 20000), 10000, "Bo"))
+        page = bo.get("/money").text
+        for part in ("Per year", "3 matches", "600 kr in total", "Bo</b> pays next"):
+            self.assertIn(part, page)
+        self.post(ake, f"/match/{m3}/cost", amount="200", paid_by=str(b))     # Bo pays 200 more: 300 vs 400
+        with web.app.app_context():
+            self.assertEqual(web.yearly_costs()[0]["next"], "Åke")
+
     def test_planned_match_can_get_details(self):
         ake = self.login("Åke")
         _, mid = self.new(ake, "Åke", "Bo", action="plan", played=self.day(3), surface="hard", kind="friendly")

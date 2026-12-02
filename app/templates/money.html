@@ -9,4 +9,14 @@
 </form>
 {% else %}<p class="muted">Nobody owes anything. Enter the court cost on a match page (Details).</p>{% endfor %}
 <p class="muted">Each court cost is split in half between the two players.</p>
+
+<h2>Per year</h2>
+{% for y in years %}
+<div class="card">
+  <p><b>{{ y.year }}</b>: {{ y.names[0] }} and {{ y.names[1] }}, {{ y.n }} match{{ '' if y.n == 1 else 'es' }}, {{ money(y.total) }} in total</p>
+  <p>{{ y.names[0] }} paid {{ money(y.paid[0]) }}, {{ y.names[1] }} paid {{ money(y.paid[1]) }}.</p>
+  {% if y.next %}<p>{{ y.names[1] if y.next == y.names[0] else y.names[0] }} has paid {{ money(y.diff) }} more than their half. <b>{{ y.next }}</b> pays next.</p>
+  {% else %}<p>Even: both have paid their half.</p>{% endif %}
+</div>
+{% else %}<p class="muted">Nothing yet. Court costs from settled matches count here too.</p>{% endfor %}
 {% endblock %}

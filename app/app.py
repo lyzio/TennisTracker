@@ -1303,6 +1303,24 @@ def balances():
     return out
 
 
+def yearly_costs():
+    """Per year and pair: all court costs (settled or not), who paid how much, and who is ahead."""
+    names, rows = players(), {}
+    for m in db().execute("SELECT * FROM matches WHERE cost>0 AND paid_by IN (p1,p2) ORDER BY played"):
+        a, b = sorted((m["p1"], m["p2"]))
+        r = rows.setdefault((m["played"][:4], a, b), {"n": 0, "total": 0, "paid": {a: 0, b: 0}})
+        r["n"] += 1
+        r["total"] += m["cost"]
+        r["paid"][m["paid_by"]] += m["cost"]
+    out = []
+    for (year, a, b), r in sorted(rows.items(), key=lambda x: (x[0][0], names[x[0][1]]), reverse=True):
+        ahead = r["paid"][a] - r["paid"][b]            # twice what the first one has paid over their half
+        out.append({"year": year, "names": (names[a], names[b]), "n": r["n"], "total": r["total"],
+                    "paid": (r["paid"][a], r["paid"][b]), "diff": abs(ahead) // 2,
+                    "next": None if not ahead else names[b if ahead > 0 else a]})
+    return out
+
+
 @app.route("/money", methods=["GET", "POST"])
 def money_page():
     if request.method == "POST":
@@ -1314,7 +1332,7 @@ def money_page():
                          " ((p1=? AND p2=?) OR (p1=? AND p2=?))", (a, b, b, a))
         flash("Marked as settled.")
         return redirect(url_for("money_page"))
-    return render_template("money.html", rows=balances())
+    return render_template("money.html", rows=balances(), years=yearly_costs())
 
 
 @app.route("/rules")
