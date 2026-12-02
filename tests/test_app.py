@@ -89,18 +89,6 @@ class Scoring(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 scoring.validate_result(bad, F)
 
-
-def q(sql, *args):
-    con = sqlite3.connect(web.DB)
-    with con:
-        rows = con.execute(sql, args).fetchall()
-    con.close()
-    return rows
-
-
-def calendar_of(msg):
-    return next(p for p in msg.walk() if p.get_content_type() == "text/calendar").get_content()
-
     def test_set_and_match_point(self):
         s = scoring.replay("AAAAAaaa", F)
         self.assertEqual(s["point_for"], {"kind": "set", "player": 0})
@@ -114,6 +102,18 @@ def calendar_of(msg):
         self.assertEqual(pts[0]["run"], 48)
         self.assertEqual(pts[0]["sp"] + pts[1]["sp"], 48)
         self.assertIsNone(scoring.point_stats("aaaA", F, 0))
+
+
+def q(sql, *args):
+    con = sqlite3.connect(web.DB)
+    with con:
+        rows = con.execute(sql, args).fetchall()
+    con.close()
+    return rows
+
+
+def calendar_of(msg):
+    return next(p for p in msg.walk() if p.get_content_type() == "text/calendar").get_content()
 
 
 class Web(unittest.TestCase):
@@ -461,6 +461,22 @@ class Web(unittest.TestCase):
         self.post(ake, f"/proposal/{pid}", act="delete")
         self.assertEqual(q("select count(*) from proposals"), [(0,)])
 
+    def test_add_to_calendar(self):
+        ake = self.login("Åke")
+        _, mid = self.new(ake, "Åke", "Bo", action="plan", played=self.day(3), time="18:00", place="Club")
+        self.assertIn("Add to calendar", self.login("Cia").get(f"/match/{mid}").text)    # anyone logged in may add it
+        r = ake.get(f"/match/{mid}/calendar.ics")
+        self.assertEqual(r.mimetype, "text/calendar")
+        self.assertIn("attachment", r.headers["Content-Disposition"])
+        text = r.get_data(as_text=True)
+        self.assertIn("SUMMARY:Tennis: Åke - Bo", text)
+        self.assertIn("LOCATION:Club", text)
+        uid = re.search(r"UID:(\S+)", text).group(1)
+        self.assertEqual(re.search(r"UID:(\S+)", ake.get(f"/match/{mid}/calendar.ics").get_data(as_text=True)).group(1), uid)
+        self.assertEqual(web.app.test_client().get(f"/match/{mid}/calendar.ics").status_code, 302)   # login needed
+        _, done = self.finish_match(ake, "Åke", "Bo")
+        self.assertEqual(ake.get(f"/match/{done}/calendar.ics").status_code, 404)
+
     def test_day_before_reminder(self):
         ake = self.login("Åke")
         self.new(ake, "Åke", "Bo", action="plan", played=self.day(1), time="18:00", place="Club")
@@ -470,6 +486,7 @@ class Web(unittest.TestCase):
         self.sent.clear()
         web.tick(morning)
         self.assertEqual(sorted(m["To"] for m in self.sent), ["ake@x.se", "bo@x.se"])
+        self.assertIn("BEGIN:VEVENT", calendar_of(self.sent[0]))                  # with a calendar file
         web.tick(morning + 600)
         self.assertEqual(len(self.sent), 2)                               # once
 

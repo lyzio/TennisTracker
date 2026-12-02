@@ -29,6 +29,7 @@
 <a class="button" href="{{ url_for('edit_match', mid=m.id) }}">Enter the result</a>
 <a class="button" href="{{ url_for('plan_match', mid=m.id) }}">Change or cancel</a>
 {% endif %}
+<a class="button" href="{{ url_for('match_calendar', mid=m.id) }}">Add to calendar</a>
 <p><a href="{{ url_for('stats_page', a=m.p1, b=m.p2) }}">Head-to-head: {{ m.names[0] }} vs {{ m.names[1] }}</a></p>
 {% else %}
 <table class="board">

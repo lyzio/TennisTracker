@@ -10,7 +10,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from flask import Flask, abort, flash, g, redirect, render_template, request, session, url_for
+from flask import Flask, Response, abort, flash, g, redirect, render_template, request, session, url_for
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 import scoring
@@ -1114,6 +1114,28 @@ def send_reminder(m):
                                           footer="No more reminders will be sent for this match."))])
 
 
+def match_ics(m):
+    """The calendar file of a planned game. Gives the game a stable id the first time, so a later
+    invitation updates the same calendar entry."""
+    if not m["uid"]:
+        m["uid"] = "tennis-" + secrets.token_hex(12)
+        with db():
+            db().execute("UPDATE matches SET uid=? WHERE id=? AND uid=''", (m["uid"], m["id"]))
+        m["uid"] = db().execute("SELECT uid FROM matches WHERE id=?", (m["id"],)).fetchone()["uid"]
+    host = urlsplit(mail.PUBLIC_URL).hostname or request.host.split(":")[0] if request else "tennis"
+    return mail.calendar(f"{m['uid']}@{host}", m["sequence"], m["played"], m["time"],
+                         f"Tennis: {m['names'][0]} - {m['names'][1]}", m["place"], m["note"])
+
+
+@app.route("/match/<int:mid>/calendar.ics")
+def match_calendar(mid):
+    m = get_match(mid)
+    if not m["planned"]:
+        abort(404)
+    return Response(match_ics(m), mimetype="text/calendar",
+                    headers={"Content-Disposition": f'attachment; filename="tennis-{m["played"]}.ics"'})
+
+
 def send_day_before(m):
     with db():
         db().execute("UPDATE matches SET day_reminded=1 WHERE id=?", (m["id"],))
@@ -1127,7 +1149,7 @@ def send_day_before(m):
         details = [("Date", nice_date(m["played"])), ("Time", m["time"] or "Not set")]
         details += [(k, v) for k, v in (("Place", m["place"]),) if v]
         text = f"Hi {display(rec)},\n\nTomorrow: tennis against {other}.\n" + "\n".join(f"{k}: {v}" for k, v in details) + "\n"
-        msgs.append(mail.message(rec["email"], f"Tomorrow: tennis against {other}", text,
+        msgs.append(mail.message(rec["email"], f"Tomorrow: tennis against {other}", text, ics=match_ics(m),
                                  html=designed(title="Tennis tomorrow", intro=[f"Hi {display(rec)}, a reminder."],
                                                players=m["names"], details=details)))
     if msgs:
