@@ -59,13 +59,11 @@
 </form>
 <form method="post" action="{{ url_for('set_cost', mid=m.id) }}">
   <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-  <label>Court cost <input name="amount" inputmode="decimal" value="{{ (m.cost / 100)|round(2)|string|replace('.0', '') if m.cost else '' }}" placeholder="e.g. 240"></label>
-  <label>Paid by <select name="paid_by">
-    <option value="">Choose…</option>
-    {% for pid, name in [(m.p1, m.names[0]), (m.p2, m.names[1])] %}<option value="{{ pid }}" {{ 'selected' if m.paid_by == pid }}>{{ name }}</option>{% endfor %}
-  </select></label>
+  {% for key, i in [('paid1', 0), ('paid2', 1)] %}
+  <label>{{ m.names[i] }} paid for the court <input name="{{ key }}" inputmode="decimal" value="{{ cents_input(m[key]) }}" placeholder="0"></label>
+  {% endfor %}
   <button>Save cost</button>
-  <p class="muted">Split in half. Leave the amount empty to remove it. See <a href="{{ url_for('money_page') }}">who owes whom</a>.</p>
+  <p class="muted">Write what each of you put in. Whoever paid less owes half of the difference, see <a href="{{ url_for('money_page') }}">who owes whom</a> and the totals per year. Leave both empty to remove.</p>
 </form>
 </details>
 {% endif %}
@@ -190,13 +188,11 @@
 </form>
 <form method="post" action="{{ url_for('set_cost', mid=m.id) }}">
   <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-  <label>Court cost <input name="amount" inputmode="decimal" value="{{ (m.cost / 100)|round(2)|string|replace('.0', '') if m.cost else '' }}" placeholder="e.g. 240"></label>
-  <label>Paid by <select name="paid_by">
-    <option value="">Choose…</option>
-    {% for pid, name in [(m.p1, m.names[0]), (m.p2, m.names[1])] %}<option value="{{ pid }}" {{ 'selected' if m.paid_by == pid }}>{{ name }}</option>{% endfor %}
-  </select></label>
+  {% for key, i in [('paid1', 0), ('paid2', 1)] %}
+  <label>{{ m.names[i] }} paid for the court <input name="{{ key }}" inputmode="decimal" value="{{ cents_input(m[key]) }}" placeholder="0"></label>
+  {% endfor %}
   <button>Save cost</button>
-  <p class="muted">Split in half. Leave the amount empty to remove it. See <a href="{{ url_for('money_page') }}">who owes whom</a>.</p>
+  <p class="muted">Write what each of you put in. Whoever paid less owes half of the difference, see <a href="{{ url_for('money_page') }}">who owes whom</a> and the totals per year. Leave both empty to remove.</p>
 </form>
 </details>
 {% endif %}

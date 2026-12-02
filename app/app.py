@@ -116,6 +116,7 @@ ADDED = {
                 "day_reminded": "INTEGER NOT NULL DEFAULT 0",
                 "racket1": "INTEGER", "racket2": "INTEGER", "cost": "INTEGER NOT NULL DEFAULT 0",
                 "paid_by": "INTEGER", "settled": "INTEGER NOT NULL DEFAULT 0",
+                "paid1": "INTEGER NOT NULL DEFAULT 0", "paid2": "INTEGER NOT NULL DEFAULT 0",
                 "surface": "TEXT NOT NULL DEFAULT ''", "kind": "TEXT NOT NULL DEFAULT ''"},
     "players": {"email": "TEXT NOT NULL DEFAULT ''", "pin_hash": "TEXT NOT NULL DEFAULT ''",
                 "session_key": "TEXT NOT NULL DEFAULT ''", "token_hash": "TEXT NOT NULL DEFAULT ''",
@@ -137,6 +138,10 @@ def init_db(path):
             for col, kind in columns.items():
                 if col not in have:
                     con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {kind}")
+        # Earlier versions had one amount and one payer. Now each player has their own amount.
+        con.execute("UPDATE matches SET paid1=CASE WHEN paid_by=p1 THEN cost ELSE 0 END,"
+                    " paid2=CASE WHEN paid_by=p2 THEN cost ELSE 0 END"
+                    " WHERE cost>0 AND paid1=0 AND paid2=0 AND paid_by IS NOT NULL")
     con.close()
 
 
@@ -211,13 +216,17 @@ def money(cents):
     return f"{whole}" + (f".{rest:02d}" if rest else "") + f" {CURRENCY}"
 
 
+def cents_input(c):
+    return "" if not c else f"{c / 100:.2f}".rstrip("0").rstrip(".")
+
+
 def saved_places():
     return [r["name"] for r in db().execute("SELECT name FROM places ORDER BY name")]
 
 
 app.jinja_env.globals.update(csrf_token=csrf_token, can_edit=can_edit, mail_enabled=mail.enabled,
                              NEXT_BY=NEXT_BY, REMIND_DAYS=REMIND_DAYS, SURFACES=SURFACES, KINDS=KINDS,
-                             money=money, saved_places=saved_places, PUSH_KINDS=PUSH_KINDS, PUSH_LEADS=PUSH_LEADS)
+                             money=money, cents_input=cents_input, saved_places=saved_places, PUSH_KINDS=PUSH_KINDS, PUSH_LEADS=PUSH_LEADS)
 
 
 def safe_next(path):
@@ -832,12 +841,16 @@ def match(mid):
 
 
 def cost_line(m):
-    """Plain-words line about the court cost, or None."""
-    if not m["cost"] or m["paid_by"] not in (m["p1"], m["p2"]):
+    """Plain-words line about what each player paid for the court, or None."""
+    if not m["cost"]:
         return None
-    payer, other = (0, 1) if m["paid_by"] == m["p1"] else (1, 0)
-    return f"{m['names'][payer]} paid {money(m['cost'])}. {m['names'][other]} owes {money(m['cost'] - m['cost'] // 2)}" \
-           + (" (settled)." if m["settled"] else ".")
+    said = [f"{m['names'][i]} paid {money(m[k])}" for i, k in enumerate(("paid1", "paid2")) if m[k]]
+    line = ", ".join(said) + "."
+    diff = m["paid1"] - m["paid2"]
+    if diff:
+        less = m["names"][1 if diff > 0 else 0]
+        line += f" {less} owes {money((abs(diff) + 1) // 2)}" + (" (settled)." if m["settled"] else ".")
+    return line
 
 
 @app.post("/match/<int:mid>/rackets")
@@ -875,21 +888,16 @@ def set_kind(mid):
 
 @app.post("/match/<int:mid>/cost")
 def set_cost(mid):
-    m = get_match(mid, edit=True)
+    get_match(mid, edit=True)
     f = request.form
     try:
-        if f.get("amount", "").strip() == "":
-            cents, payer = 0, None
-        else:
-            cents = read_money(f["amount"])
-            payer = int(f.get("paid_by", "")) if f.get("paid_by", "").isdigit() else None
-            if payer not in (m["p1"], m["p2"]):
-                raise ValueError("Choose who paid.")
+        paid1, paid2 = (read_money(f.get(k, "").strip() or "0") for k in ("paid1", "paid2"))
     except ValueError as e:
         flash(str(e))
     else:
         with db():
-            db().execute("UPDATE matches SET cost=?, paid_by=?, settled=0 WHERE id=?", (cents, payer, mid))
+            db().execute("UPDATE matches SET paid1=?, paid2=?, cost=?, paid_by=NULL, settled=0 WHERE id=?",
+                         (paid1, paid2, paid1 + paid2, mid))
         flash("Saved.")
     return redirect(url_for("match", mid=mid))
 
@@ -1287,13 +1295,14 @@ def places():
 
 # ---------- court cost ----------
 def balances():
-    """[(debtor_name, creditor_name, owed_cents, a, b, n)] for matches whose cost is not settled."""
+    """[(debtor_name, creditor_name, owed_cents, a, b, n)] for matches whose cost is not settled.
+    Whoever put in less owes half of the difference."""
     names, net, count = players(), {}, {}
-    for m in db().execute("SELECT * FROM matches WHERE cost>0 AND settled=0 AND paid_by IN (p1,p2)"):
-        other = m["p2"] if m["paid_by"] == m["p1"] else m["p1"]
-        a, b = sorted((m["paid_by"], other))
-        owed = m["cost"] - m["cost"] // 2                # what the other one owes the payer
-        net[(a, b)] = net.get((a, b), 0) + (owed if m["paid_by"] == a else -owed)
+    for m in db().execute("SELECT * FROM matches WHERE cost>0 AND settled=0"):
+        a, b = sorted((m["p1"], m["p2"]))
+        diff = m["paid1"] - m["paid2"]                      # positive: p1 put in more
+        half = (abs(diff) + 1) // 2 * (1 if diff > 0 else -1)
+        net[(a, b)] = net.get((a, b), 0) + (half if m["p1"] == a else -half)
         count[(a, b)] = count.get((a, b), 0) + 1
     out = []
     for (a, b), cents in net.items():
@@ -1306,12 +1315,13 @@ def balances():
 def yearly_costs():
     """Per year and pair: all court costs (settled or not), who paid how much, and who is ahead."""
     names, rows = players(), {}
-    for m in db().execute("SELECT * FROM matches WHERE cost>0 AND paid_by IN (p1,p2) ORDER BY played"):
+    for m in db().execute("SELECT * FROM matches WHERE cost>0 ORDER BY played"):
         a, b = sorted((m["p1"], m["p2"]))
         r = rows.setdefault((m["played"][:4], a, b), {"n": 0, "total": 0, "paid": {a: 0, b: 0}})
         r["n"] += 1
         r["total"] += m["cost"]
-        r["paid"][m["paid_by"]] += m["cost"]
+        r["paid"][m["p1"]] += m["paid1"]
+        r["paid"][m["p2"]] += m["paid2"]
     out = []
     for (year, a, b), r in sorted(rows.items(), key=lambda x: (x[0][0], names[x[0][1]]), reverse=True):
         ahead = r["paid"][a] - r["paid"][b]            # twice what the first one has paid over their half

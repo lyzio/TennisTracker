@@ -8,7 +8,7 @@
   {% if g.admin or (g.player and g.player.id in (a, b)) %}<button name="act" value="settle">Mark as settled</button>{% endif %}
 </form>
 {% else %}<p class="muted">Nobody owes anything. Enter the court cost on a match page (Details).</p>{% endfor %}
-<p class="muted">Each court cost is split in half between the two players.</p>
+<p class="muted">Whoever put in less for a match owes half of the difference. Totals per year count settled matches too.</p>
 
 <h2>Per year</h2>
 {% for y in years %}

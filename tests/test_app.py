@@ -547,18 +547,18 @@ class Web(unittest.TestCase):
         self.assertEqual(q("select surface, kind from matches where id=?", mid), [("indoor", "league")])
         self.post(ake, f"/match/{mid}/kind", surface="lava", kind="")      # unknown value: refused
         self.assertEqual(q("select surface from matches where id=?", mid), [("indoor",)])
-        self.post(ake, f"/match/{mid}/cost", amount="240,50", paid_by=str(self.ids["Åke"]))
-        self.assertEqual(q("select cost, paid_by from matches where id=?", mid), [(24050, self.ids["Åke"])])
-        self.post(ake, f"/match/{mid}/cost", amount="abc", paid_by=str(self.ids["Åke"]))
+        self.post(ake, f"/match/{mid}/cost", paid1="240,50", paid2="")
+        self.assertEqual(q("select cost, paid1, paid2 from matches where id=?", mid), [(24050, 24050, 0)])
+        self.post(ake, f"/match/{mid}/cost", paid1="abc", paid2="")
         self.assertEqual(q("select cost from matches where id=?", mid), [(24050,)])
-        self.post(ake, f"/match/{mid}/cost", amount="100", paid_by=str(self.ids["Cia"]))   # not a player in it
+        self.post(ake, f"/match/{mid}/cost", paid1="-5", paid2="")                          # no negative amounts
         self.assertEqual(q("select cost from matches where id=?", mid), [(24050,)])
-        self.assertEqual(self.post(cia, f"/match/{mid}/cost", amount="1", paid_by=str(self.ids["Åke"])).status_code, 403)
+        self.assertEqual(self.post(cia, f"/match/{mid}/cost", paid1="1", paid2="").status_code, 403)
         self.assertEqual(self.balances(), [("Bo", "Åke", 12025, *sorted((self.ids["Åke"], self.ids["Bo"])), 1)])
         page = bo.get("/money").text
         self.assertIn("Bo</b> owes <b>Åke</b> 120.25 kr", page)
         _, back = self.finish_match(bo, "Åke", "Bo")
-        self.post(bo, f"/match/{back}/cost", amount="100", paid_by=str(self.ids["Bo"]))
+        self.post(bo, f"/match/{back}/cost", paid1="", paid2="100")
         self.assertEqual(self.balances()[0][2], 12025 - 5000)               # nets out: 120.25 - 50
         self.assertEqual(self.post(cia, "/money", a=str(self.ids["Åke"]), b=str(self.ids["Bo"])).status_code, 403)
         self.post(bo, "/money", a=str(self.ids["Åke"]), b=str(self.ids["Bo"]))
@@ -675,9 +675,9 @@ class Web(unittest.TestCase):
         _, m1 = self.finish_match(ake, "Åke", "Bo")
         _, m2 = self.finish_match(ake, "Åke", "Bo")
         _, m3 = self.finish_match(ake, "Åke", "Bo")
-        self.post(ake, f"/match/{m1}/cost", amount="300", paid_by=str(a))
-        self.post(ake, f"/match/{m2}/cost", amount="200", paid_by=str(b))
-        self.post(ake, f"/match/{m3}/cost", amount="100", paid_by=str(a))
+        self.post(ake, f"/match/{m1}/cost", paid1="300", paid2="")
+        self.post(ake, f"/match/{m2}/cost", paid1="", paid2="200")
+        self.post(ake, f"/match/{m3}/cost", paid1="100", paid2="")
         self.post(ake, "/money", a=str(a), b=str(b))                       # settled: still counts in the year
         with web.app.app_context():
             y = web.yearly_costs()
@@ -686,9 +686,26 @@ class Web(unittest.TestCase):
         page = bo.get("/money").text
         for part in ("Per year", "3 matches", "600 kr in total", "Bo</b> pays next"):
             self.assertIn(part, page)
-        self.post(ake, f"/match/{m3}/cost", amount="200", paid_by=str(b))     # Bo pays 200 more: 300 vs 400
+        self.post(ake, f"/match/{m3}/cost", paid1="", paid2="200")            # Bo pays 200 more: 300 vs 400
         with web.app.app_context():
             self.assertEqual(web.yearly_costs()[0]["next"], "Åke")
+
+    def test_both_players_enter_what_they_paid(self):
+        ake = self.login("Åke")
+        a, b = self.ids["Åke"], self.ids["Bo"]
+        _, mid = self.finish_match(ake, "Åke", "Bo")
+        self.post(ake, f"/match/{mid}/cost", paid1="150", paid2="90,50")                   # court and balls
+        self.assertEqual(q("select cost, paid1, paid2 from matches where id=?", mid), [(24050, 15000, 9050)])
+        self.assertIn("Åke paid 150 kr, Bo paid 90.50 kr. Bo owes 29.75 kr.", ake.get(f"/match/{mid}").text)
+        self.assertEqual([r[:3] for r in self.balances()], [("Bo", "Åke", 2975)])
+        self.assertIn('value="90.5"', ake.get(f"/match/{mid}").text)
+        self.post(ake, f"/match/{mid}/cost", paid1="", paid2="")
+        self.assertEqual(q("select cost from matches where id=?", mid), [(0,)])
+        # data from the version with one amount and one payer is carried over
+        q("update matches set cost=1000, paid_by=?, paid1=0, paid2=0, settled=0 where id=?", b, mid)
+        web.init_db(web.DB)
+        self.assertEqual(q("select paid1, paid2 from matches where id=?", mid), [(0, 1000)])
+        self.assertEqual([r[:3] for r in self.balances()], [("Åke", "Bo", 500)])
 
     def test_planned_match_can_get_details(self):
         ake = self.login("Åke")
@@ -696,7 +713,7 @@ class Web(unittest.TestCase):
         page = ake.get(f"/match/{mid}").text
         for part in ("Rackets, surface, court cost", "Save cost", "Hard court"):
             self.assertIn(part, page)
-        self.post(ake, f"/match/{mid}/cost", amount="200", paid_by=str(self.ids["Bo"]))
+        self.post(ake, f"/match/{mid}/cost", paid1="", paid2="200")
         self.post(ake, f"/match/{mid}/kind", surface="indoor", kind="league")
         self.assertEqual(q("select cost, surface, kind from matches where id=?", mid), [(20000, "indoor", "league")])
         self.assertIn("Bo paid 200 kr", ake.get(f"/match/{mid}").text)
