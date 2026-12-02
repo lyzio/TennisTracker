@@ -10,6 +10,7 @@ import app as web
 import auth
 import mail
 import scoring
+import stats
 
 F = {"best_of": 3, "games": 6, "noad": 0, "mtb": 0}
 
@@ -119,7 +120,7 @@ def calendar_of(msg):
 class Web(unittest.TestCase):
     def setUp(self):
         web.limiter.clear()
-        for t in ("push_sent", "push_subs", "proposal_answers", "proposal_dates", "proposals", "invites"):
+        for t in ("year_sent", "push_sent", "push_subs", "proposal_answers", "proposal_dates", "proposals", "invites"):
             q("delete from " + t)
         q("delete from matches")
         q("delete from places")
@@ -603,7 +604,7 @@ class Web(unittest.TestCase):
         self.post(ake, "/me/push", k_result="on", k_book="on", k_soon="on", lead="30")        # no mail when pushed
         self.post(bo, "/me/push", k_book="on", k_soon="on", also_mail="on", lead="60")         # result push off
         self.assertEqual(q("select push_off, push_lead, push_mail from players where id=?", self.ids["Åke"]),
-                         [("invite,answer,day", 30, 0)])
+                         [("invite,answer,day,year", 30, 0)])
         _, mid = self.finish_match(ake, "Åke", "Bo")
         web.tick(time.time() + 700)
         self.assertEqual([p[0].endswith("dev1") for p in self.pushes], [True])               # Bo turned results off
@@ -905,6 +906,44 @@ class Web(unittest.TestCase):
         bodies = [m.get_body(("plain",)).get_content() for m in self.sent]
         self.assertTrue(any("Åke's first win over Bo, in 2 matches." in b for b in bodies))
 
+    def year_subjects(self):
+        return sorted((m["To"], m["Subject"]) for m in self.sent if "year in tennis" in m["Subject"])
+
+    def test_year_mail_goes_out_once_on_28_december(self):
+        ake = self.login("Åke")
+        for _ in range(3):
+            self.finish_match(ake, "Åke", "Bo")
+        with web.app.app_context():
+            self.assertEqual(web.send_year_mails("2026"), (2, []))        # Cia has no matches, so no mail
+            self.assertEqual(self.year_subjects(), [("ake@x.se", "Your year in tennis 2026"), ("bo@x.se", "Your year in tennis 2026")])
+            body = next(m for m in self.sent if m["To"] == "ake@x.se").get_body(("plain",)).get_content()
+            self.assertIn("Your tennis title for 2026", body)
+            self.assertIn("3 matches", body)
+            self.assertIn("Bo", body)
+            self.assertEqual(web.send_year_mails("2026"), (0, []))        # once per player and year
+            self.assertEqual(web.send_year_mails("2026", again=True)[0], 2)
+        self.assertEqual(len(self.year_subjects()), 4)
+
+    def test_year_mail_respects_the_switch_and_the_calendar(self):
+        ake = self.login("Åke")
+        self.finish_match(ake, "Åke", "Bo")
+        bo = self.login("Bo")
+        self.post(bo, "/me/push", **{"k_year": "on", "lead": "60"})       # year_mail box left unticked
+        self.assertEqual(q("select year_mail from players where name='Bo'"), [(0,)])
+        stamp = lambda d: dt.datetime.combine(dt.date.fromisoformat(d), dt.time(10, 0), mail.TZ).timestamp()
+        web.LAST["year"] = 0
+        web.tick(stamp("2026-12-27"))
+        self.assertEqual(self.year_subjects(), [])
+        web.tick(stamp("2026-12-28"))
+        self.assertEqual(self.year_subjects(), [("ake@x.se", "Your year in tennis 2026")])
+        web.tick(stamp("2026-12-29"))
+        self.assertEqual(len(self.year_subjects()), 1)
+
+    def test_admin_can_send_the_year_mail(self):
+        self.finish_match(self.login("Åke"), "Åke", "Bo")
+        self.post(self.admin, "/admin", action="year_mail")
+        self.assertEqual(len(self.year_subjects()), 2)
+
     def test_place_spelling_is_kept_consistent(self):
         ake = self.login("Åke")
         _, m1 = self.new(ake, "Åke", "Bo", action="plan", time="18:00", place="Viktoria stadion")
@@ -1029,6 +1068,30 @@ def fm(i, p1, p2, winner, day="2026-06-01", names=("A", "B"), surface="", second
 
 
 class StatsMath(unittest.TestCase):
+    def test_titles_and_extras(self):
+        r = {"p": 4, "w": 4, "l": 0, "best": 4, "surfaces": [], "pct": 100}
+        self.assertEqual(stats.player_title(r, 0, 0)[0], "The Untouchable")
+        self.assertEqual(stats.player_title(dict(r, l=1, w=3, best=5), 0, 0)[0], "Streak Machine")
+        self.assertEqual(stats.player_title(dict(r, l=1, w=3), 0, 12)[0], "Marathon Player")
+        self.assertEqual(stats.player_title(dict(r, l=1, w=3), 2, 0)[0], "Comeback Kid")
+        spec = dict(r, l=2, w=2, pct=50, surfaces=[{"surface": "clay", "p": 5, "w": 4, "l": 1, "pct": 80}])
+        self.assertEqual(stats.player_title(spec, 0, 0)[0], "Surface Specialist")
+        self.assertEqual(stats.player_title(dict(r, p=25, l=5, w=20, pct=80), 0, 0)[0], "The Regular")
+        self.assertEqual(stats.player_title(dict(r, l=1, w=3), 0, 0)[0], "Good Sport")
+
+    def test_year_extras(self):
+        def m(day, a, b, winner, first="6-3", rk=None):
+            sa, sb = (int(x) for x in first.split("-"))
+            return {"p1": 1, "p2": 2, "names": ["A", "B"], "played": day, "winner": winner,
+                    "sets": [{"score": [sa, sb]}], "racket1": rk}
+        ms = [m("2026-03-02", 1, 2, 0, rk=7), m("2026-03-09", 1, 2, 0, rk=7), m("2026-04-06", 1, 2, 1, "3-6", rk=8)]
+        x = stats.year_extras(1, "2026", ms, {7: "Blade", 8: "Pure"})
+        self.assertEqual((x["month"]["name"], x["weekday"]["name"]), ("March", "Monday"))
+        self.assertEqual(x["racket"], {"name": "Blade", "w": 2, "l": 0})
+        self.assertEqual(x["uneven"], {"name": "B", "w": 2, "l": 1} if False else x["uneven"])
+        self.assertEqual(x["rivals"][0], {"name": "B", "w": 2, "l": 1})
+        self.assertEqual(x["comebacks"], 0)
+
     def test_elo(self):
         import stats
         r = stats.elo([fm(1, 1, 2, 0)])

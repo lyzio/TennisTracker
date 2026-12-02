@@ -40,7 +40,7 @@ SURFACES = {"": "Not set", "clay": "Clay", "hard": "Hard court", "indoor": "Indo
 KINDS = {"": "Not set", "friendly": "Friendly", "league": "League / tournament"}
 PUSH_KINDS = {"result": "The result of a match", "book": "Reminder to book the next game",
               "invite": "Invitations, changes and cancellations", "answer": "Date suggestions and answers",
-              "day": "The day before a game", "soon": "Time to get ready"}
+              "day": "The day before a game", "soon": "Time to get ready", "year": "My year in tennis (28 December)"}
 PUSH_LEADS = {0: "Off", 30: "30 minutes before", 60: "1 hour before", 120: "2 hours before", 180: "3 hours before"}
 DURATIONS = {30: "30 min", 45: "45 min", 60: "1 hour", 75: "1 h 15 min", 90: "1 h 30 min", 105: "1 h 45 min",
              120: "2 hours", 150: "2 h 30 min", 180: "3 hours"}
@@ -89,6 +89,8 @@ CREATE TABLE IF NOT EXISTS push_sent (
   match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
   player_id INTEGER NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL,
   PRIMARY KEY (match_id, player_id, kind, key));
+CREATE TABLE IF NOT EXISTS year_sent (
+  year TEXT NOT NULL, player_id INTEGER NOT NULL, sent REAL NOT NULL, PRIMARY KEY (year, player_id));
 CREATE TABLE IF NOT EXISTS places (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE);
 CREATE TABLE IF NOT EXISTS proposals (
@@ -131,7 +133,8 @@ ADDED = {
                 "session_key": "TEXT NOT NULL DEFAULT ''", "token_hash": "TEXT NOT NULL DEFAULT ''",
                 "token_expires": "REAL NOT NULL DEFAULT 0",
                 "full_name": "TEXT NOT NULL DEFAULT ''", "push_off": "TEXT NOT NULL DEFAULT ''",
-                "push_lead": "INTEGER NOT NULL DEFAULT 60", "push_mail": "INTEGER NOT NULL DEFAULT 1"},
+                "push_lead": "INTEGER NOT NULL DEFAULT 60", "push_mail": "INTEGER NOT NULL DEFAULT 1",
+                "year_mail": "INTEGER NOT NULL DEFAULT 1"},
 }
 MAX_LINKS = 10
 ADMIN_HOURS = 12
@@ -559,6 +562,12 @@ def admin_action(f):
             flash("Could not send. " + " ".join(errors) if failed else "Test mail accepted by the mail server.")
         else:
             flash("Check the address and the mail settings.")
+        return None
+    if action == "year_mail":
+        year = str(dt.date.today().year)
+        reached, failed = send_year_mails(year, again=bool(f.get("again")))
+        flash(f"Year in review {year}: sent to {reached - len(failed)} player{'s' if reached - len(failed) != 1 else ''}"
+              + (f", {len(failed)} could not be sent." if failed else "."))
         return None
     if action == "offsite":
         backup()
@@ -1523,6 +1532,90 @@ def result_mail(m, rec, planner, ra, rb, miles=()):
                                       players=m["names"], details=details, button=button))
 
 
+LAST = {"year": 0.0}            # when the year mails were last tried (a failed mail is tried again after 15 minutes)
+YEAR_MAIL_FROM = (12, 28)       # the year in review goes out on this day (from 09:00 local), a few days of catch-up
+
+
+def year_mail(rec, year, review, extra, everyone):
+    """The year in review as a designed mail with big cards, plus a plain-text copy."""
+    name = display(rec)
+    hours = review["seconds"] / 3600
+    title, why = stats.player_title(review, extra["comebacks"], hours)
+    cards = [(title, f"Your tennis title for {year}. {why}"),
+             (f"{review['p']} matches", f"{review['w']} won, {review['l']} lost: {review['pct']} % wins.")]
+    if review["best"] >= 2:
+        cards.append((f"{review['best']} in a row", "Your longest winning streak."))
+    if review["seconds"]:
+        cards.append((stats.clock(review["seconds"]), f"On court, in {review['timed']} match{'es' if review['timed'] != 1 else ''} scored live."))
+    if extra["month"]:
+        mo = extra["month"]
+        cards.append((mo["name"], f"Your best month: {mo['w']} won, {mo['l']} lost."))
+    if extra["weekday"]:
+        cards.append((extra["weekday"]["name"] + "s", f"Your favourite day to play ({extra['weekday']['n']} matches)."))
+    surfaces = [s for s in review["surfaces"] if s["surface"]]
+    if surfaces:
+        best = max(surfaces, key=lambda s: (s["pct"], s["p"]))
+        cards.append((f"{best['pct']} % on {SURFACES[best['surface']].lower()}", f"Your best surface ({best['w']} won, {best['l']} lost)."))
+    if review["opponent"]:
+        o = review["opponent"]
+        cards.append((o["name"], f"Your most played opponent: {o['p']} matches, {o['w']} won, {o['l']} lost."))
+    if extra["uneven"]:
+        u = extra["uneven"]
+        cards.append((u["name"], f"Your most uneven rivalry: {u['w']}–{u['l']}."))
+    if extra["racket"]:
+        r = extra["racket"]
+        cards.append((r["name"], f"Racket of the year: {r['w']} wins, {r['l']} losses."))
+    if everyone:
+        cards.append((f"{everyone['matches']} matches", f"Played by everyone together in {year}."))
+    lines = [f"Hi {name},", "", f"Your tennis year {year}:", ""] + [f"* {big}: {label}" for big, label in cards]
+    lines += ["", f"The full numbers: {mail.PUBLIC_URL}/year?year={year}"]
+    return mail.message(rec["email"], f"Your year in tennis {year}", "\n".join(lines) + "\n",
+                        html=designed(title=f"Your year in tennis {year}", intro=[f"Hi {name}, here is your year on court."],
+                                      cards=cards, button=("See all numbers", f"{mail.PUBLIC_URL}/year?year={year}"),
+                                      footer="You get this once a year. Switch it off under Me, Notifications."))
+
+
+def send_year_mails(year, again=False):
+    """Year in review to everyone who played that year. Each player once per year unless `again`.
+    Returns (people reached, mails that failed)."""
+    everything = finished()
+    names = players()
+    gear = {r["id"]: r["name"] for r in db().execute("SELECT id, name FROM equipment")}
+    total = sum(1 for m in everything if m["played"][:4] == year)
+    reached, failed, mails, claimed = 0, [], [], []
+    for rec in db().execute("SELECT * FROM players").fetchall():
+        review = stats.year_review(rec["id"], year, everything)
+        if not review["p"]:
+            continue
+        with db():
+            if again:
+                db().execute("INSERT OR REPLACE INTO year_sent(year,player_id,sent) VALUES (?,?,?)", (year, rec["id"], time.time()))
+                fresh = True
+            else:
+                fresh = db().execute("INSERT OR IGNORE INTO year_sent(year,player_id,sent) VALUES (?,?,?)",
+                                     (year, rec["id"], time.time())).rowcount
+        if not fresh:
+            continue
+        got = notify([rec["id"]], "year", f"Your year in tennis {year}",
+                     f"{review['p']} matches, {review['w']} won. Tap to see your year.", f"/year?year={year}&p={rec['id']}")
+        extra = stats.year_extras(rec["id"], year, everything, gear)
+        if rec["email"] and rec["year_mail"] and mail.enabled():
+            mails.append((rec, year_mail(rec, year, review, extra, {"matches": total})))
+        elif not got:
+            with db():
+                db().execute("DELETE FROM year_sent WHERE year=? AND player_id=?", (year, rec["id"]))
+            continue
+        reached += 1
+    if mails:
+        bad = set(mail.send([m for _, m in mails]))
+        for rec, msg in mails:
+            if msg["To"] in bad:
+                failed.append(rec["email"])
+                with db():
+                    db().execute("DELETE FROM year_sent WHERE year=? AND player_id=?", (year, rec["id"]))
+    return reached, failed
+
+
 def send_result(mid):
     """Mail the result to both players, once. Returns the failed addresses, or None if already sent."""
     with db():
@@ -1747,8 +1840,8 @@ def push_settings():
     if lead not in PUSH_LEADS:
         lead = 60
     with db():
-        db().execute("UPDATE players SET push_off=?, push_lead=?, push_mail=? WHERE id=?",
-                     (off, lead, int(bool(f.get("also_mail"))), g.player["id"]))
+        db().execute("UPDATE players SET push_off=?, push_lead=?, push_mail=?, year_mail=? WHERE id=?",
+                     (off, lead, int(bool(f.get("also_mail"))), int(bool(f.get("year_mail"))), g.player["id"]))
     flash("Saved.")
     return redirect(url_for("me"))
 
@@ -2110,6 +2203,9 @@ def tick(now=None):
             tomorrow = (local.date() + dt.timedelta(days=1)).isoformat()
             for r in db().execute("SELECT id FROM matches WHERE planned=1 AND played=? AND day_reminded=0", (tomorrow,)).fetchall():
                 send_day_before(get_match(r["id"]))
+        if (local.month, local.day) >= YEAR_MAIL_FROM and local.hour >= 9 and now - LAST["year"] >= 900:
+            LAST["year"] = now
+            send_year_mails(str(local.year))
         if push.enabled(mail.PUBLIC_URL):
             send_soon(now)
 

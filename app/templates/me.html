@@ -31,6 +31,7 @@
     {% for k, t in PUSH_LEADS.items() %}<option value="{{ k }}" {{ 'selected' if p.push_lead == k }}>{{ t }}</option>{% endfor %}
   </select></label>
   <label class="check"><input type="checkbox" name="also_mail" {{ 'checked' if p.push_mail }}> Also send mail for results and reminders when a notification arrives</label>
+  <label class="check"><input type="checkbox" name="year_mail" {{ 'checked' if p.year_mail }}> Mail me my year in tennis on 28 December</label>
   <button class="primary">Save notification settings</button>
 </form>
 {% if devices %}

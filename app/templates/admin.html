@@ -56,6 +56,12 @@
 </form>
 {% else %}<p class="muted">Not set up. Add PUBLIC_URL, SMTP_HOST and MAIL_FROM to tennis.env.</p>{% endif %}
 
+<h2>Year in review</h2>
+<p class="muted">Everyone who played this year gets their year in tennis by mail on 28 December. Send it now if you want to see it early; players who already got it are skipped unless you tick the box.</p>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <label class="check"><input type="checkbox" name="again"> Also to players who already got it</label>
+  <button name="action" value="year_mail">Send the year in review now</button>
+</form>
 <h2>Backup off the server</h2>
 {% if offsite.problem %}<p class="note">{{ offsite.problem }}</p>
 {% elif not offsite.on %}<p class="muted">Not turned on. The daily backups stay on this server only. To copy them, encrypted, to another machine, set BACKUP_TARGET (sftp, s3 or webdav), BACKUP_PASSWORD and the settings for that target in tennis.env. See the README.</p>

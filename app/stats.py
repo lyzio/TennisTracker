@@ -266,3 +266,83 @@ def year_review(pid, year, matches):
     row["surfaces"] = [{"surface": k, "p": sum(by[k]), "w": by[k][0], "l": by[k][1],
                         "pct": round(100 * by[k][0] / sum(by[k]))} for k in order if k in by]
     return row
+
+
+# ---------- year in review: the extras for the mail ----------
+MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+          "November", "December"]
+WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+
+def comebacks(pid, mine):
+    """Matches won after losing the first set."""
+    n = 0
+    for m in mine:
+        side = 0 if m["p1"] == pid else 1
+        if m["winner"] == side and m["sets"]:
+            a, b = m["sets"][0]["score"]
+            if (a, b)[side] < (a, b)[1 - side]:
+                n += 1
+    return n
+
+
+def player_title(r, comeback_n, hours):
+    """(title, reason) from the year's numbers; the first rule that fits wins."""
+    if r["p"] >= 3 and r["l"] == 0:
+        return "The Untouchable", "You did not lose a single match."
+    if r["best"] >= 5:
+        return "Streak Machine", f"{r['best']} wins in a row at your best."
+    if hours >= 10:
+        return "Marathon Player", f"{clock(hours * 3600)} on court, and you outlasted most."
+    if comeback_n >= 2:
+        return "Comeback Kid", f"{comeback_n} matches won after losing the first set."
+    for s in r["surfaces"]:
+        if s["surface"] and s["p"] >= 5 and s["pct"] >= 70 and s["pct"] >= r["pct"] + 10:
+            return "Surface Specialist", f"{s['pct']} % wins on {s['surface']}."
+    if r["p"] >= 20:
+        return "The Regular", f"{r['p']} matches. You turn up."
+    return "Good Sport", "Every match counts, and you showed up for them."
+
+
+def year_extras(pid, year, matches, racket_names=None):
+    """Best month, most played weekday, record against each opponent and the racket of the year."""
+    mine = [m for m in matches if pid in (m["p1"], m["p2"]) and m["played"][:4] == year]
+    months, days, vs, gear = {}, {}, {}, {}
+    for m in mine:
+        side = 0 if m["p1"] == pid else 1
+        won = m["winner"] == side
+        mo = months.setdefault(int(m["played"][5:7]), [0, 0])
+        mo[0 if won else 1] += 1
+        wd = dt_weekday(m["played"])
+        days[wd] = days.get(wd, 0) + 1
+        other = m["p2"] if side == 0 else m["p1"]
+        v = vs.setdefault(other, [0, 0, m["names"][1 - side]])
+        v[0 if won else 1] += 1
+        rid = m.get(("racket1", "racket2")[side])
+        if rid:
+            g = gear.setdefault(rid, [0, 0])
+            g[0 if won else 1] += 1
+    out = {"month": None, "weekday": None, "rivals": [], "uneven": None, "racket": None}
+    if months:
+        k = max(months, key=lambda k: (months[k][0] / sum(months[k]) if sum(months[k]) >= 2 else -1, months[k][0], -k))
+        w, l = months[k]
+        out["month"] = {"name": MONTHS[k - 1], "w": w, "l": l}
+    if days:
+        k = max(days, key=lambda k: (days[k], -k))
+        out["weekday"] = {"name": WEEKDAYS[k], "n": days[k]}
+    out["rivals"] = sorted(({"name": n, "w": w, "l": l} for w, l, n in vs.values()),
+                           key=lambda r: (-(r["w"] + r["l"]), r["name"].lower()))
+    uneven = [r for r in out["rivals"] if r["w"] + r["l"] >= 2 and r["w"] != r["l"]]
+    if uneven:
+        out["uneven"] = max(uneven, key=lambda r: (abs(r["w"] - r["l"]), r["w"] + r["l"]))
+    if gear and racket_names:
+        rid = max(gear, key=lambda k: (gear[k][0], -gear[k][1], -k))
+        if gear[rid][0] and rid in racket_names:
+            out["racket"] = {"name": racket_names[rid], "w": gear[rid][0], "l": gear[rid][1]}
+    out["comebacks"] = comebacks(pid, mine)
+    return out
+
+
+def dt_weekday(iso):
+    import datetime
+    return datetime.date.fromisoformat(iso).weekday()

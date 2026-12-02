@@ -24,6 +24,8 @@ Flask + SQLite in one container.
 * Head-to-head between any two players, a table and a who-beats-whom grid.
 * Elo rating next to win % in the standings, "Året i tennis" (a player's year: matches, streak, most played opponent, win %
   per surface), and milestones after a match ("10th meeting", "first win over X in 7 matches", "longest match").
+* Your year in tennis by mail on 28 December (a title such as "Streak Machine", best month, favourite weekday, most uneven
+  rivalry, racket of the year, time on court). Each player can switch it off under Me; the admin can send it early from /admin.
 * Playing time: matches scored point by point show how long they took and the longest game; the stats page lists the longest matches.
 * A short rules summary with a link to the official Rules of Tennis.
 * Can be saved as an app on the phone (needs HTTPS).
