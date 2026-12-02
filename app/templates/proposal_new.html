@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% from "_macros.html" import formatfields, nextfields %}
+{% block body %}
+<h1>Suggest dates</h1>
+<p class="muted">Suggest days, not times. Add "after" if a day only works later. The other player marks which days work.</p>
+<form method="post">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <fieldset><legend>Players</legend>
+    {% for n in (1, 2) %}
+    <label>Player {{ n }} <select name="p{{ n }}" required>
+      <option value="">Choose…</option>
+      {% for id, name in players.items() %}<option value="{{ id }}" {{ 'selected' if f.get('p%d' % n) == id|string }}>{{ name }}</option>{% endfor %}
+    </select></label>
+    {% endfor %}
+  </fieldset>
+  <fieldset><legend>Days that work for you</legend>
+    {% set days = f.getlist('day') if f.getlist else [] %}{% set afters = f.getlist('after') if f.getlist else [] %}
+    {% for i in range(rows) %}
+    {% if i == 5 %}<details {{ 'open' if days|length > 5 }}><summary>More days</summary>{% endif %}
+    <div class="row">
+      <input type="date" name="day" min="{{ today }}" value="{{ days[i] if i < days|length else '' }}" aria-label="Day {{ i + 1 }}">
+      <label>after <input type="time" name="after" value="{{ afters[i] if i < afters|length else '' }}" aria-label="After, day {{ i + 1 }}"></label>
+    </div>
+    {% if i == rows - 1 %}</details>{% endif %}
+    {% endfor %}
+  </fieldset>
+  <label>Note <input name="note" value="{{ f.get('note', '') }}" maxlength="200" placeholder="Indoors, balls…"></label>
+  <fieldset><legend>Format</legend>{{ formatfields(f) }}</fieldset>
+  <fieldset><legend>After the game</legend>{{ nextfields(f) }}</fieldset>
+  <button class="primary">Send suggestion</button>
+</form>
+{% endblock %}

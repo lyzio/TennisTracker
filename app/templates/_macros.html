@@ -51,3 +51,13 @@
 <label>{{ label }}
   <input class="pin" type="password" name="{{ name }}" inputmode="numeric" pattern="[0-9]{6}" minlength="6" maxlength="6" autocomplete="{{ autocomplete }}" title="6 digits" {{ 'required' if required }}></label>
 {% endmacro %}
+
+{% macro nextfields(f) %}
+<label>Who books the next game? <select name="next_by">
+  {% for k, t in NEXT_BY.items() %}<option value="{{ k }}" {{ 'selected' if f.get('next_by', 'loser') == k }}>{{ t }}</option>{% endfor %}
+</select></label>
+<label>Reminder to book it <select name="remind_days">
+  {% for k, t in REMIND_DAYS.items() %}<option value="{{ k }}" {{ 'selected' if f.get('remind_days', '7') == k|string }}>{{ t }}</option>{% endfor %}
+</select></label>
+<p class="muted">The result is mailed to both players. The reminder, "Don't forget to book the next tennis match", goes to the one who books.</p>
+{% endmacro %}

@@ -1,3 +1,4 @@
+[hidden]{display:none!important}
 :root{--bg:#f4f6f1;--card:#fff;--ink:#17221c;--muted:#5d6b62;--green:#14432f;--ball:#d6f23c;--line:#d9e0d6;--clay:#b5482a}
 @media (prefers-color-scheme:dark){:root{--bg:#0f1713;--card:#18231d;--ink:#eaf1ec;--muted:#9db0a4;--line:#2c3b32;--clay:#ef8b6c}}
 *{box-sizing:border-box}
@@ -62,3 +63,15 @@ nav a.brand img{display:block;border-radius:8px;box-shadow:0 0 0 1px #ffffff40}
 .call{background:var(--clay);color:var(--card);border-radius:12px;padding:10px 14px;margin:12px 0;text-align:center;font-size:1.25rem;font-weight:800}
 .call p{margin:2px 0}
 .call small{color:inherit;font-weight:400;font-size:.9rem}
+
+.call small{font-weight:400}
+.point-call{background:#14432f;color:#fff;border-radius:12px;padding:10px 14px;margin:12px 0;text-align:center;font-weight:700}
+.point-call.match{background:#b5482a}
+.datelist{list-style:none;padding:0;margin:0}
+.datelist li{border:1px solid var(--line,#d9e0d6);border-radius:12px;padding:10px 12px;margin:8px 0}
+.datelist li.works{border-color:#14432f;background:#f3f8e2}
+.datelist li.past{opacity:.5}
+.datelist .who{display:flex;justify-content:space-between;gap:8px;font-size:.9rem}
+.chart{width:100%;height:auto;display:block;margin:8px 0}
+.chart .a{stroke:#14432f;fill:none;stroke-width:2.5}
+.chart .b{stroke:#b5482a;fill:none;stroke-width:2.5;stroke-dasharray:6 3}

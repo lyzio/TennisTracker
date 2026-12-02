@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import setinputs, formatfields, whenfields %}
+{% from "_macros.html" import setinputs, formatfields, whenfields, nextfields %}
 {% block body %}
 <h1>New match</h1>
 <form method="post">
@@ -22,6 +22,9 @@
     <label>Serves first <select name="server">
       <option value="0">Player 1</option><option value="1" {{ 'selected' if f.get('server') == '1' }}>Player 2</option>
     </select></label>
+  </fieldset>
+  <fieldset><legend>After the game</legend>
+    {{ nextfields(f) }}
   </fieldset>
   <button class="primary" name="action" value="live">Score it live now</button>
   <button name="action" value="plan">Save as planned game</button>

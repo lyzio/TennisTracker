@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_macros.html" import nextfields %}
 {% block body %}
 <p class="muted">{{ m.played }}{{ ' ' ~ m.time if m.time }}{{ ' · ' ~ m.place if m.place }} · {{ 'One set' if m.best_of == 1 else 'Best of %d' % m.best_of }} · sets to {{ m.games }}{{ ' · match tie-break' if m.mtb }}{{ ' · no-ad' if m.noad }}</p>
 {% if m.note %}<p>{{ m.note }}</p>{% endif %}
@@ -47,7 +48,29 @@
 {% if m.winner is not none %}
 <p class="winner">{{ m.names[m.winner] }} wins</p>
 <p><a href="{{ url_for('stats_page', a=m.p1, b=m.p2) }}">Head-to-head: {{ m.names[0] }} vs {{ m.names[1] }}</a></p>
+<h2>Next game</h2>
+{% if planner %}<p>{{ planner }} books the next game.</p>{% else %}<p class="muted">Nobody is set to book the next game.</p>{% endif %}
+{% if can_edit(m) %}
+<a class="button primary" href="{{ url_for('proposal_new', **{'from': m.id}) }}">Suggest dates for the next game</a>
+<a class="button" href="{{ url_for('new_match', **rematch) }}">Rematch</a>
+<details><summary>Who books, reminder, result mail</summary>
+<form method="post" action="{{ url_for('set_next', mid=m.id) }}">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  {{ nextfields({'next_by': m.next_by, 'remind_days': m.remind_days|string}) }}
+  <button>Save</button>
+</form>
+{% if mail_enabled() %}
+<p class="muted">{% if m.result_sent %}The result has been mailed.{% elif m.finished_at %}The result is mailed to both players a few minutes after the match ends.{% else %}No result mail is sent for results entered before this feature.{% endif %}</p>
+{% if not m.result_sent %}
+<form method="post" action="{{ url_for('result_mail_now', mid=m.id) }}">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <button>Send the result mail now</button>
+</form>{% endif %}
+{% endif %}
+</details>
+{% endif %}
 {% elif st %}
+{% if st.point_for %}<div class="point-call {{ st.point_for.kind }}" role="status">{{ 'Match point' if st.point_for.kind == 'match' else 'Set point' }} · {{ short[st.point_for.player] }}</div>{% endif %}
 {% if st.change_ends or st.new_server or st.status %}
 <div class="call" role="status">
   {% if st.change_ends or st.new_server %}

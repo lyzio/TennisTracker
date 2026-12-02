@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import sqlite3
 import threading
@@ -26,6 +27,12 @@ if not ADMIN_PASSWORD and os.environ.get("PIN"):
     print("WARNING: set ADMIN_PASSWORD in tennis.env (using the old PIN as admin password)", flush=True)
 elif len(ADMIN_PASSWORD) < 10:
     raise SystemExit("Set ADMIN_PASSWORD (at least 10 characters) in tennis.env")
+
+BACKUP_DAYS = max(1, int(os.environ.get("BACKUP_DAYS") or 14))
+NEXT_BY = {"loser": "The loser books the next game", "winner": "The winner books the next game",
+           "alternate": "Take turns: whoever did not book this game", "nobody": "Nobody (no reminder)"}
+REMIND_DAYS = {0: "Never", 3: "After 3 days", 7: "After 7 days", 14: "After 14 days"}
+MAX_DATES = 12
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS players (
@@ -53,13 +60,36 @@ CREATE TABLE IF NOT EXISTS invites (
   player_id INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
   nonce TEXT NOT NULL, answer TEXT NOT NULL DEFAULT '', sent REAL NOT NULL,
   UNIQUE (match_id, player_id));
+CREATE TABLE IF NOT EXISTS proposals (
+  id INTEGER PRIMARY KEY,
+  p1 INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+  p2 INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+  proposer INTEGER NOT NULL,
+  best_of INTEGER NOT NULL, games INTEGER NOT NULL, noad INTEGER NOT NULL, mtb INTEGER NOT NULL,
+  next_by TEXT NOT NULL DEFAULT 'loser', remind_days INTEGER NOT NULL DEFAULT 7,
+  note TEXT NOT NULL DEFAULT '', created REAL NOT NULL,
+  match_id INTEGER REFERENCES matches(id) ON DELETE SET NULL,
+  CHECK (p1 <> p2));
+CREATE TABLE IF NOT EXISTS proposal_dates (
+  id INTEGER PRIMARY KEY,
+  proposal_id INTEGER NOT NULL REFERENCES proposals(id) ON DELETE CASCADE,
+  day TEXT NOT NULL, UNIQUE (proposal_id, day));
+CREATE TABLE IF NOT EXISTS proposal_answers (
+  date_id INTEGER NOT NULL REFERENCES proposal_dates(id) ON DELETE CASCADE,
+  player_id INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+  ok INTEGER NOT NULL, after TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (date_id, player_id));
 """
 
 # Columns added after the first version; older databases get them on start.
 ADDED = {
     "matches": {"planned": "INTEGER NOT NULL DEFAULT 0", "time": "TEXT NOT NULL DEFAULT ''",
                 "place": "TEXT NOT NULL DEFAULT ''", "uid": "TEXT NOT NULL DEFAULT ''",
-                "sequence": "INTEGER NOT NULL DEFAULT 0"},
+                "sequence": "INTEGER NOT NULL DEFAULT 0", "booked_by": "INTEGER",
+                "next_by": "TEXT NOT NULL DEFAULT 'loser'", "remind_days": "INTEGER NOT NULL DEFAULT 7",
+                "finished_at": "REAL NOT NULL DEFAULT 0", "result_sent": "REAL NOT NULL DEFAULT 0",
+                "remind_at": "REAL NOT NULL DEFAULT 0", "reminded": "INTEGER NOT NULL DEFAULT 0",
+                "day_reminded": "INTEGER NOT NULL DEFAULT 0"},
     "players": {"email": "TEXT NOT NULL DEFAULT ''", "pin_hash": "TEXT NOT NULL DEFAULT ''",
                 "session_key": "TEXT NOT NULL DEFAULT ''", "token_hash": "TEXT NOT NULL DEFAULT ''",
                 "token_expires": "REAL NOT NULL DEFAULT 0",
@@ -133,7 +163,8 @@ def close_db(_):
 # ---------- sessions ----------
 limiter = auth.Limiter()
 # "admin" checks for the admin session itself and sends others to the password page.
-PUBLIC = {"static", "health", "manifest", "service_worker", "login", "admin", "admin_login", "forgot", "set_pin", "rsvp"}
+PUBLIC = {"static", "health", "manifest", "service_worker", "login", "admin", "admin_login", "forgot", "set_pin", "rsvp",
+          "proposal_token"}
 
 
 def csrf_token():
@@ -147,7 +178,13 @@ def can_edit(m):
     return g.admin or (g.player is not None and g.player["id"] in (m["p1"], m["p2"]))
 
 
-app.jinja_env.globals.update(csrf_token=csrf_token, can_edit=can_edit, mail_enabled=mail.enabled)
+app.jinja_env.globals.update(csrf_token=csrf_token, can_edit=can_edit, mail_enabled=mail.enabled,
+                             NEXT_BY=NEXT_BY, REMIND_DAYS=REMIND_DAYS)
+
+
+def safe_next(path):
+    ok = bool(path) and path.startswith("/") and not path.startswith(("//", "/login", "/admin")) and "\\" not in path
+    return path if ok else None
 
 
 @app.before_request
@@ -165,6 +202,8 @@ def guard():
             flash("The form had expired, please try again.")
             return redirect(request.path if request.endpoint in PUBLIC else url_for("index"))
     if request.endpoint not in PUBLIC and not g.admin and g.player is None:
+        if request.method == "GET":
+            session["next"] = request.full_path.rstrip("?")
         return redirect(url_for("login"))
 
 
@@ -229,8 +268,9 @@ def login():
         p = find_player(nick)
         if auth.check_pin(p["pin_hash"] if p else "", request.form.get("pin", "")):
             limiter.clear(who)
+            back = safe_next(session.get("next"))
             log_in_player(p["id"], p["session_key"])
-            return redirect(url_for("index"))
+            return redirect(back or url_for("index"))
         flash("Wrong nickname or PIN.")
         return render_template("login.html", nickname=nick)
     return render_template("login.html", nickname="")
@@ -526,6 +566,32 @@ def read_format(f):
             "mtb": int("mtb" in f and best_of > 1)}
 
 
+def read_next(f):
+    """(next_by, remind_days) from a form."""
+    by = f.get("next_by", "loser")
+    try:
+        days = int(f.get("remind_days", 7))
+    except ValueError:
+        days = -1
+    if by not in NEXT_BY or days not in REMIND_DAYS:
+        raise ValueError("Unknown choice for the next game.")
+    return by, days
+
+
+def next_planner(m):
+    """Side (0 or 1) that books the next game, or None."""
+    if m["next_by"] == "nobody" or m["winner"] is None:
+        return None
+    if m["next_by"] == "winner":
+        return m["winner"]
+    if m["next_by"] == "alternate":
+        if m["booked_by"] == m["p1"]:
+            return 1
+        if m["booked_by"] == m["p2"]:
+            return 0
+    return 1 - m["winner"]          # the loser, also when nobody is known to have booked
+
+
 def read_when(f):
     """(date, time, place, note) from a form."""
     try:
@@ -546,7 +612,15 @@ def index():
         upcoming=sorted((m for m in ms if m["planned"]), key=lambda m: (m["played"], m["time"])),
         ongoing=[m for m in ms if m["winner"] is None and not m["planned"]],
         done=[m for m in ms if m["winner"] is not None],
+        proposals=open_proposals(),
         today=dt.date.today().isoformat())
+
+
+def open_proposals():
+    names = players()
+    rows = db().execute("SELECT p.*, (SELECT COUNT(*) FROM proposal_dates d WHERE d.proposal_id=p.id) AS dates"
+                        " FROM proposals p WHERE match_id IS NULL ORDER BY created DESC").fetchall()
+    return [dict(r, names=[names[r["p1"]], names[r["p2"]]]) for r in rows]
 
 
 def read_rows(form):
@@ -579,6 +653,7 @@ def new_match():
                 raise ValueError("You can only add matches that you play in yourself.")
             fmt = read_format(f)
             played, clock, place, note = read_when(f)
+            next_by, remind_days = read_next(f)
             action = f.get("action")
             if action not in ("live", "result", "plan"):
                 action = "live"
@@ -589,12 +664,15 @@ def new_match():
             with db():
                 mid = db().execute(
                     "INSERT INTO matches(p1,p2,played,time,place,note,best_of,games,noad,mtb,first_server,"
-                    "sets,winner,live,planned) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "sets,winner,live,planned,next_by,remind_days,booked_by,finished_at)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (p1, p2, played, clock, place, note, fmt["best_of"], fmt["games"], fmt["noad"], fmt["mtb"],
                      int(f.get("server") == "1"), json.dumps(sets), winner,
-                     int(action == "live"), int(action == "plan"))).lastrowid
+                     int(action == "live"), int(action == "plan"), next_by, remind_days,
+                     g.player["id"] if g.player and g.player["id"] in (p1, p2) else None,
+                     time.time() if winner is not None else 0)).lastrowid
             return redirect(url_for("match", mid=mid))
-    defaults = {"p1": str(g.player["id"])} if g.player else {}
+    defaults = request.args if request.args else ({"p1": str(g.player["id"])} if g.player else {})
     return render_template("new.html", players=players(), today=dt.date.today().isoformat(),
                            f=request.form if request.method == "POST" else defaults)
 
@@ -606,7 +684,52 @@ def match(mid):
     links = db().execute("SELECT * FROM links WHERE match_id=? ORDER BY id", (mid,)).fetchall()
     invites = {r["player_id"]: r["answer"] for r in
                db().execute("SELECT player_id, answer FROM invites WHERE match_id=?", (mid,))}
-    return render_template("match.html", m=m, st=state, short=short_names(m["names"]), links=links, max_links=MAX_LINKS, invites=invites)
+    side = next_planner(m)
+    planner = None if side is None else m["names"][side]
+    rematch = {"p1": m["p1"], "p2": m["p2"], "best_of": m["best_of"], "games": m["games"], "next_by": m["next_by"],
+               "remind_days": m["remind_days"], **{k: "on" for k in ("noad", "mtb") if m[k]}}
+    return render_template("match.html", m=m, st=state, short=short_names(m["names"]), links=links,
+                           max_links=MAX_LINKS, invites=invites, planner=planner, rematch=rematch)
+
+
+@app.post("/match/<int:mid>/next")
+def set_next(mid):
+    m = get_match(mid, edit=True)
+    try:
+        next_by, remind_days = read_next(request.form)
+    except ValueError as e:
+        flash(str(e))
+    else:
+        with db():
+            db().execute("UPDATE matches SET next_by=?, remind_days=? WHERE id=?", (next_by, remind_days, mid))
+            if m["result_sent"] > 0 and not m["reminded"]:
+                remind_at = m["result_sent"] + remind_days * 86400 if remind_days and next_by != "nobody" else 0
+                db().execute("UPDATE matches SET remind_at=? WHERE id=?", (remind_at, mid))
+        flash("Saved.")
+    return redirect(url_for("match", mid=mid))
+
+
+@app.post("/match/<int:mid>/result-mail")
+def result_mail_now(mid):
+    m = get_match(mid, edit=True)
+    if m["winner"] is None or not mail.enabled():
+        abort(400)
+    if not limiter.take((f"result:{mid}", 60, 1)):
+        flash("Wait a moment before trying again.")
+    else:
+        failed = send_result(mid)
+        if failed is None:
+            flash("The result has already been mailed.")
+        else:
+            report(failed, 2, "Result")
+    return redirect(url_for("match", mid=mid))
+
+
+@app.route("/next/<int:mid>")
+def next_game(mid):
+    """Link from the result mail: suggest dates for the next game."""
+    get_match(mid)
+    return redirect(url_for("proposal_new", **{"from": mid}))
 
 
 @app.post("/match/<int:mid>/start")
@@ -628,20 +751,21 @@ def plan_match(mid):
         try:
             fmt = read_format(request.form)
             played, clock, place, note = read_when(request.form)
+            next_by, remind_days = read_next(request.form)
         except ValueError as e:
             flash(str(e))
         else:
             with db():
                 db().execute("UPDATE matches SET played=?, time=?, place=?, note=?, best_of=?, games=?, noad=?,"
-                             " mtb=? WHERE id=? AND planned=1",
+                             " mtb=?, next_by=?, remind_days=? WHERE id=? AND planned=1",
                              (played, clock, place, note, fmt["best_of"], fmt["games"], fmt["noad"],
-                              fmt["mtb"], mid))
+                              fmt["mtb"], next_by, remind_days, mid))
             if (played, clock, place) != (m["played"], m["time"], m["place"]):
                 notify_change(mid)
             return redirect(url_for("match", mid=mid))
     values = request.form
     if request.method == "GET":
-        values = {k: str(m[k]) for k in ("played", "time", "place", "note", "best_of", "games")}
+        values = {k: str(m[k]) for k in ("played", "time", "place", "note", "best_of", "games", "next_by", "remind_days")}
         values.update({k: "on" for k in ("noad", "mtb") if m[k]})
     return render_template("plan.html", m=m, f=values)
 
@@ -691,8 +815,9 @@ def score(mid):
         else:
             return redirect(url_for("match", mid=mid))
         st = scoring.replay(events, fmt_of(m), m["first_server"])
-        db().execute("UPDATE matches SET events=?, sets=?, winner=? WHERE id=?",
-                     (st["events"], json.dumps(st["sets"]), st["winner"], mid))
+        finished_at = 0 if st["winner"] is None else (m["finished_at"] if m["winner"] is not None else time.time())
+        db().execute("UPDATE matches SET events=?, sets=?, winner=?, finished_at=? WHERE id=?",
+                     (st["events"], json.dumps(st["sets"]), st["winner"], finished_at, mid))
     return redirect(url_for("match", mid=mid))
 
 
@@ -708,8 +833,12 @@ def edit_match(mid):
             flash(str(e))
         else:
             with db():
-                db().execute("UPDATE matches SET sets=?, winner=?, played=?, note=?, live=0, planned=0, events='' WHERE id=?",
-                             (json.dumps(sets), winner, played, request.form.get("note", "").strip()[:200], mid))
+                # Old results keep finished_at = 0, so correcting one never sends a result mail by itself.
+                finished_at = m["finished_at"] if m["winner"] is not None else time.time()
+                db().execute("UPDATE matches SET sets=?, winner=?, played=?, note=?, live=0, planned=0, events='',"
+                             " finished_at=? WHERE id=?",
+                             (json.dumps(sets), winner, played, request.form.get("note", "").strip()[:200],
+                              finished_at, mid))
             return redirect(url_for("match", mid=mid))
     values = request.form
     if request.method == "GET":
@@ -811,18 +940,23 @@ def notify_change(mid):
 @app.post("/match/<int:mid>/invite")
 def invite(mid):
     m = get_match(mid, edit=True)
-    back = redirect(url_for("match", mid=mid))
     if not (m["planned"] and mail.enabled()):
         abort(400)
+    send_invites(mid)
+    return redirect(url_for("match", mid=mid))
+
+
+def send_invites(mid, sender=None):
+    sender = sender or (g.player["id"] if g.player else None)
+    m = get_match(mid)
     with_mail = [r for r in db().execute("SELECT * FROM players WHERE id IN (?,?) AND email<>''",
                                          (m["p1"], m["p2"]))]
-    sender = g.player["id"] if g.player else None
     if not any(r["id"] != sender for r in with_mail):
         flash("There is nobody to invite: the player has no e-mail address.")
-        return back
+        return
     if not limiter.take((f"invite:{mid}", 120, 1), (f"invite:{mid}", auth.DAY, 5)):
         flash("An invitation was just sent. Wait a little before sending again.")
-        return back
+        return
     with db():
         if not m["uid"]:
             db().execute("UPDATE matches SET uid=? WHERE id=?", ("tennis-" + secrets.token_hex(12), mid))
@@ -837,7 +971,6 @@ def invite(mid):
     if failed:
         limiter.clear(f"invite:{mid}")
     report(failed, len(rows), "Invitation")
-    return back
 
 
 @app.route("/rsvp/<token>", methods=["GET", "POST"])
@@ -861,7 +994,11 @@ def rsvp(token):
 # ---------- players & stats ----------
 @app.route("/stats")
 def stats_page():
-    names, ms = players(), finished()
+    names, everything = players(), stats.attach_detail(finished())
+    years = sorted({m["played"][:4] for m in everything}, reverse=True)
+    year = request.args.get("year", "")
+    ms = [m for m in everything if m["played"][:4] == year] if year in years else everything
+    year = year if year in years else ""
     table = stats.leaderboard(names, ms)
     ids = [r["id"] for r in table]
     a = request.args.get("a", type=int)
@@ -869,11 +1006,433 @@ def stats_page():
     h2h = None
     if a in names and b in names and a != b:
         ra, rb, mine = stats.head_to_head(a, b, ms)
-        h2h = {"names": [names[a], names[b]], "a": ra, "b": rb, "matches": mine[::-1]}
+        series = stats.progress(a, b, everything)
+        h2h = {"names": [names[a], names[b]], "a": ra, "b": rb, "matches": mine[::-1],
+               "detail": bool(ra["dm"]), "chart": stats.chart(series) if len(series) > 2 else None,
+               "total": series[-1]}
     return render_template("stats.html", table=table, ids=ids, names=names, grid=stats.matrix(ids, ms),
-                           h2h=h2h, a=a, b=b)
+                           h2h=h2h, a=a, b=b, years=years, year=year)
 
 
 @app.route("/rules")
 def rules():
     return render_template("rules.html")
+
+
+# ---------- result mail and reminders ----------
+RESULT_DELAY = 600          # seconds after the last point, so an Undo can still reopen the match
+
+
+def plan_link(mid):
+    return f"{mail.PUBLIC_URL}/next/{mid}"
+
+
+def result_mail(m, rec, planner, ra, rb):
+    mine = 0 if rec["id"] == m["p1"] else 1
+    winner = m["names"][m["winner"]]
+    headline = "You won!" if m["winner"] == mine else f"{winner} won"
+    lines = [f"Hi {display(rec)},", "", f"{m['names'][0]} - {m['names'][1]}: {m['score']}  ({winner} wins)",
+             f"Head-to-head: {m['names'][0]} {ra['w']} - {rb['w']} {m['names'][1]}"]
+    details = [("Score", m["score"]), ("Date", nice_date(m["played"])),
+               ("Head-to-head", f"{m['names'][0]} {ra['w']} – {rb['w']} {m['names'][1]}")]
+    button = None
+    if planner is not None:
+        who = m["names"][planner]
+        details.append(("Books next game", who))
+        if m[("p1", "p2")[planner]] == rec["id"]:
+            lines += ["", "You book the next game. Suggest some dates:", plan_link(m["id"])]
+            button = ("Plan next game", plan_link(m["id"]))
+        else:
+            lines += ["", f"{who} books the next game."]
+    return mail.message(rec["email"], f"Result: {m['names'][0]} - {m['names'][1]}, {m['score']}",
+                        "\n".join(lines) + "\n",
+                        html=designed(title=headline, intro=[f"Hi {display(rec)}, here is the result."],
+                                      players=m["names"], details=details, button=button))
+
+
+def send_result(mid):
+    """Mail the result to both players, once. Returns the failed addresses, or None if already sent."""
+    with db():
+        claimed = db().execute("UPDATE matches SET result_sent=? WHERE id=? AND result_sent=0 AND winner IS NOT NULL",
+                               (time.time(), mid)).rowcount
+    if not claimed:
+        return None
+    m = get_match(mid)
+    ra, rb, _ = stats.head_to_head(m["p1"], m["p2"], finished())
+    planner = next_planner(m)
+    recipients = db().execute("SELECT * FROM players WHERE id IN (?,?) AND email<>''", (m["p1"], m["p2"])).fetchall()
+    failed = mail.send([result_mail(m, r, planner, ra, rb) for r in recipients]) if recipients else []
+    with db():
+        if recipients and len(failed) == len(recipients):
+            db().execute("UPDATE matches SET result_sent=0 WHERE id=?", (mid,))       # try again later
+        elif planner is not None and m["remind_days"]:
+            db().execute("UPDATE matches SET remind_at=? WHERE id=?", (time.time() + m["remind_days"] * 86400, mid))
+    return failed
+
+
+def next_is_planned(m):
+    """True if the two already have a newer planned game or an open date proposal."""
+    pair = (m["p1"], m["p2"], m["p2"], m["p1"])
+    q = ("SELECT 1 FROM matches WHERE planned=1 AND id>? AND ((p1=? AND p2=?) OR (p1=? AND p2=?))"
+         " UNION ALL SELECT 1 FROM proposals WHERE match_id IS NULL AND created>? AND"
+         " ((p1=? AND p2=?) OR (p1=? AND p2=?))")
+    return bool(db().execute(q, (m["id"], *pair, m["finished_at"], *pair)).fetchone())
+
+
+def send_reminder(m):
+    """'Don't forget to book the next tennis match' to whoever should book it."""
+    with db():
+        db().execute("UPDATE matches SET reminded=1 WHERE id=?", (m["id"],))
+    side = next_planner(m)
+    if side is None or next_is_planned(m):
+        return
+    rec = db().execute("SELECT * FROM players WHERE id=? AND email<>''", (m[("p1", "p2")[side]],)).fetchone()
+    if not rec:
+        return
+    other = m["names"][1 - side]
+    link = plan_link(m["id"])
+    text = (f"Hi {display(rec)},\n\nDon't forget to book the next tennis match against {other}.\n"
+            f"Suggest some dates here:\n{link}\n")
+    mail.send([mail.message(rec["email"], "Don't forget to book the next tennis match", text,
+                            html=designed(title="Don't forget to book the next tennis match",
+                                          intro=[f"Hi {display(rec)}, it is your turn to book the next game against {other}."],
+                                          players=m["names"], button=("Plan next game", link),
+                                          footer="No more reminders will be sent for this match."))])
+
+
+def send_day_before(m):
+    with db():
+        db().execute("UPDATE matches SET day_reminded=1 WHERE id=?", (m["id"],))
+    answers = {i["player_id"]: i["answer"] for i in db().execute("SELECT * FROM invites WHERE match_id=?", (m["id"],))}
+    msgs = []
+    for pid, name in ((m["p1"], m["names"][0]), (m["p2"], m["names"][1])):
+        rec = db().execute("SELECT * FROM players WHERE id=? AND email<>''", (pid,)).fetchone()
+        if not rec or answers.get(pid) == "no":
+            continue
+        other = m["names"][1] if pid == m["p1"] else m["names"][0]
+        details = [("Date", nice_date(m["played"])), ("Time", m["time"] or "Not set")]
+        details += [(k, v) for k, v in (("Place", m["place"]),) if v]
+        text = f"Hi {display(rec)},\n\nTomorrow: tennis against {other}.\n" + "\n".join(f"{k}: {v}" for k, v in details) + "\n"
+        msgs.append(mail.message(rec["email"], f"Tomorrow: tennis against {other}", text,
+                                 html=designed(title="Tennis tomorrow", intro=[f"Hi {display(rec)}, a reminder."],
+                                               players=m["names"], details=details)))
+    if msgs:
+        mail.send(msgs)
+
+
+# ---------- date proposals ----------
+def prop_token(prop_id, player_id):
+    return f"{prop_id}-{player_id}-{sign('prop:%d:%d' % (prop_id, player_id))[:40]}"
+
+
+def load_proposal(pid):
+    r = db().execute("SELECT * FROM proposals WHERE id=?", (pid,)).fetchone()
+    if not r:
+        abort(404)
+    names = players()
+    prop = dict(r)
+    prop["names"] = [names[r["p1"]], names[r["p2"]]]
+    prop["dates"] = []
+    today = dt.date.today().isoformat()
+    rows = db().execute("SELECT * FROM proposal_dates WHERE proposal_id=? ORDER BY day", (pid,)).fetchall()
+    for d in rows:
+        ans = {a["player_id"]: a for a in db().execute("SELECT * FROM proposal_answers WHERE date_id=?", (d["id"],))}
+        item = {"id": d["id"], "day": d["day"], "past": d["day"] < today, "answers": {}, "works": False, "after": ""}
+        for pl in (r["p1"], r["p2"]):
+            a = ans.get(pl)
+            item["answers"][pl] = None if a is None else {"ok": bool(a["ok"]), "after": a["after"]}
+        both = [item["answers"][r["p1"]], item["answers"][r["p2"]]]
+        if all(x and x["ok"] for x in both) and not item["past"]:
+            item["works"] = True
+            item["after"] = max(x["after"] for x in both)
+        prop["dates"].append(item)
+    return prop
+
+
+def proposal_can_edit(prop):
+    return g.admin or (g.player is not None and g.player["id"] in (prop["p1"], prop["p2"]))
+
+
+def read_dates(f):
+    """[(day, after)] from the form's repeated fields, newest rules: no past days, no duplicates."""
+    out, seen = [], set()
+    today = dt.date.today().isoformat()
+    for day, after in zip(f.getlist("day"), f.getlist("after")):
+        day, after = day.strip(), after.strip()
+        if not day:
+            continue
+        try:
+            day = dt.date.fromisoformat(day).isoformat()
+            after = dt.time.fromisoformat(after).strftime("%H:%M") if after else ""
+        except ValueError:
+            raise ValueError("Check the dates and times.")
+        if day < today:
+            raise ValueError("A suggested date is in the past.")
+        if day not in seen:
+            seen.add(day)
+            out.append((day, after))
+    return out
+
+
+def proposal_mail(prop, rec, kind, extra=None):
+    names = prop["names"]
+    link = f"{mail.PUBLIC_URL}/p/{prop_token(prop['id'], rec['id'])}"
+    days = [d for d in prop["dates"]]
+    listing = [(nice_date(d["day"]), ("after " + d["answers"][prop["proposer"]]["after"])
+                if d["answers"].get(prop["proposer"]) and d["answers"][prop["proposer"]]["after"] else "any time")
+               for d in days]
+    if kind == "new":
+        subject, title = f"Which day works? {names[0]} - {names[1]}", "Which day works for you?"
+        intro = [f"Hi {display(rec)}, {extra} suggests these days for a game of tennis. Tell us which ones work."]
+        text = "Suggested days:\n" + "\n".join(f"  {a}, {b}" for a, b in listing) + f"\n\nAnswer here:\n{link}\n"
+        details, button = listing, ("Answer", link)
+    else:
+        good = [d for d in days if d["works"]]
+        subject, title = f"Answers: {names[0]} - {names[1]}", "Answers are in"
+        intro = [f"Hi {display(rec)}, {extra} has answered."]
+        details = [(nice_date(d["day"]), "works" + (f", after {d['after']}" if d["after"] else "")) for d in good]
+        if not good:
+            intro.append("None of the suggested days work for both. Add new days.")
+        text = ("\n".join(intro) + "\n\n" + "\n".join(f"  {a}: {b}" for a, b in details)
+                + f"\n\nOpen it here:\n{link}\n")
+        button = ("Open", link)
+    return mail.message(rec["email"], subject, f"Hi {display(rec)},\n\n" + text,
+                        html=designed(title=title, intro=intro, players=names, details=details, button=button))
+
+
+@app.route("/proposal/new", methods=["GET", "POST"])
+def proposal_new():
+    f = request.form if request.method == "POST" else request.args
+    names = players()
+    if request.method == "POST":
+        try:
+            p1, p2 = int(f.get("p1", 0)), int(f.get("p2", 0))
+            if p1 == p2 or p1 not in names or p2 not in names:
+                raise ValueError("Choose two different players.")
+            if not (g.admin or (g.player and g.player["id"] in (p1, p2))):
+                raise ValueError("You need to be one of the two.")
+            fmt = read_format(f)
+            next_by, remind_days = read_next(f)
+            dates = read_dates(f)
+            if not dates:
+                raise ValueError("Suggest at least one date.")
+            if len(dates) > MAX_DATES:
+                raise ValueError(f"At most {MAX_DATES} dates.")
+        except ValueError as e:
+            flash(str(e))
+        else:
+            me = g.player["id"] if g.player else 0
+            with db():
+                pid = db().execute(
+                    "INSERT INTO proposals(p1,p2,proposer,best_of,games,noad,mtb,next_by,remind_days,note,created)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    (p1, p2, me, fmt["best_of"], fmt["games"], fmt["noad"], fmt["mtb"], next_by, remind_days,
+                     f.get("note", "").strip()[:200], time.time())).lastrowid
+                for day, after in dates:
+                    did = db().execute("INSERT INTO proposal_dates(proposal_id,day) VALUES (?,?)", (pid, day)).lastrowid
+                    if me:
+                        db().execute("INSERT INTO proposal_answers(date_id,player_id,ok,after) VALUES (?,?,1,?)",
+                                     (did, me, after))
+            prop = load_proposal(pid)
+            if mail.enabled():
+                recs = db().execute("SELECT * FROM players WHERE id IN (?,?) AND id<>? AND email<>''",
+                                    (p1, p2, me)).fetchall()
+                who = display(g.player) if g.player else "The admin"
+                if recs:
+                    report(mail.send([proposal_mail(prop, r, "new", who) for r in recs]), len(recs), "The suggestion")
+            return redirect(url_for("proposal_view", pid=pid))
+    else:
+        if f.get("from"):
+            src = get_match(int(f["from"])) if f["from"].isdigit() else abort(404)
+            f = {"p1": str(src["p1"]), "p2": str(src["p2"]), "best_of": str(src["best_of"]), "games": str(src["games"]),
+                 "next_by": src["next_by"], "remind_days": str(src["remind_days"]),
+                 **{k: "on" for k in ("noad", "mtb") if src[k]}}
+        elif g.player:
+            f = {"p1": str(g.player["id"])}
+        else:
+            f = {}
+    return render_template("proposal_new.html", players=names, f=f, today=dt.date.today().isoformat(), rows=MAX_DATES)
+
+
+def proposal_page(prop, who, token=None):
+    """Shared by the logged-in page and the mail link. `who` is the player answering, or None."""
+    names = players()
+    return render_template("proposal.html", p=prop, who=who, token=token, names=names,
+                           can=proposal_can_edit(prop) if token is None else False,
+                           match=db().execute("SELECT id, played, time, place FROM matches WHERE id=?",
+                                              (prop["match_id"],)).fetchone() if prop["match_id"] else None,
+                           today=dt.date.today().isoformat(), max_dates=MAX_DATES)
+
+
+def save_answers(prop, who, form):
+    with db():
+        for d in prop["dates"]:
+            if d["past"]:
+                continue
+            if form.get(f"ok{d['id']}"):
+                try:
+                    after = dt.time.fromisoformat(form.get(f"after{d['id']}", "").strip()).strftime("%H:%M")
+                except ValueError:
+                    after = ""
+                db().execute("INSERT OR REPLACE INTO proposal_answers(date_id,player_id,ok,after) VALUES (?,?,1,?)",
+                             (d["id"], who, after))
+            else:
+                db().execute("INSERT OR REPLACE INTO proposal_answers(date_id,player_id,ok,after) VALUES (?,?,0,'')",
+                             (d["id"], who))
+    prop = load_proposal(prop["id"])
+    # Tell the others (not more than once a minute).
+    others = [x for x in (prop["p1"], prop["p2"]) if x != who]
+    if mail.enabled() and limiter.take((f"proposal:{prop['id']}:{who}", 60, 1)):
+        name = players()[who]
+        recs = db().execute(f"SELECT * FROM players WHERE id IN ({','.join('?' * len(others))}) AND email<>''", others).fetchall()
+        if recs:
+            mail.send([proposal_mail(prop, r, "answers", name) for r in recs])
+    return prop
+
+
+def book_proposal(prop, who, form):
+    """Both players are free: one of them picks the day and enters the real time and place."""
+    day = form.get("day", "")
+    good = {d["day"]: d for d in prop["dates"] if d["works"]}
+    if prop["match_id"] or day not in good:
+        raise ValueError("Pick one of the days that work for both.")
+    played, clock, place, note = read_when({"played": day, "time": form.get("time", ""), "place": form.get("place", ""),
+                                            "note": prop["note"]})
+    if good[day]["after"] and clock and clock < good[day]["after"]:
+        raise ValueError(f"That day only works after {good[day]['after']}.")
+    with db():
+        mid = db().execute(
+            "INSERT INTO matches(p1,p2,played,time,place,note,best_of,games,noad,mtb,first_server,sets,winner,live,planned,"
+            "next_by,remind_days,booked_by) VALUES (?,?,?,?,?,?,?,?,?,?,0,'[]',NULL,0,1,?,?,?)",
+            (prop["p1"], prop["p2"], played, clock, place, note, prop["best_of"], prop["games"], prop["noad"],
+             prop["mtb"], prop["next_by"], prop["remind_days"], who or None)).lastrowid
+        db().execute("UPDATE proposals SET match_id=? WHERE id=?", (mid, prop["id"]))
+    if mail.enabled() and who:
+        send_invites(mid, sender=who)
+    return mid
+
+
+@app.route("/proposal/<int:pid>", methods=["GET", "POST"])
+def proposal_view(pid):
+    prop = load_proposal(pid)
+    who = g.player["id"] if g.player and g.player["id"] in (prop["p1"], prop["p2"]) else None
+    if request.method == "POST":
+        if not proposal_can_edit(prop):
+            abort(403)
+        act = request.form.get("act")
+        if act == "answer" and who and not prop["match_id"]:
+            save_answers(prop, who, request.form)
+            flash("Saved.")
+        elif act == "book" and not prop["match_id"]:
+            try:
+                mid = book_proposal(prop, who, request.form)
+            except ValueError as e:
+                flash(str(e))
+            else:
+                return redirect(url_for("match", mid=mid))
+        elif act == "add" and not prop["match_id"]:
+            try:
+                new = [d for d in read_dates(request.form) if d[0] not in {x["day"] for x in prop["dates"]}]
+                if len(prop["dates"]) + len(new) > MAX_DATES:
+                    raise ValueError(f"At most {MAX_DATES} dates.")
+            except ValueError as e:
+                flash(str(e))
+            else:
+                with db():
+                    for day, after in new:
+                        did = db().execute("INSERT INTO proposal_dates(proposal_id,day) VALUES (?,?)", (pid, day)).lastrowid
+                        if who:
+                            db().execute("INSERT INTO proposal_answers(date_id,player_id,ok,after) VALUES (?,?,1,?)",
+                                         (did, who, after))
+                flash("Added.")
+        elif act == "remove" and not prop["match_id"]:
+            with db():
+                db().execute("DELETE FROM proposal_dates WHERE id=? AND proposal_id=?",
+                             (request.form.get("date", type=int), pid))
+        elif act == "delete":
+            with db():
+                db().execute("DELETE FROM proposals WHERE id=?", (pid,))
+            flash("Suggestion deleted.")
+            return redirect(url_for("index"))
+        return redirect(url_for("proposal_view", pid=pid))
+    return proposal_page(prop, who)
+
+
+@app.route("/p/<token>", methods=["GET", "POST"])
+def proposal_token(token):
+    """Answer from the mail, no login needed. Answering takes a button press."""
+    parts = token.split("-")
+    if len(parts) != 3 or not (parts[0].isdigit() and parts[1].isdigit()) or max(len(parts[0]), len(parts[1])) > 9:
+        abort(404)
+    pid, who = int(parts[0]), int(parts[1])
+    row = db().execute("SELECT * FROM proposals WHERE id=?", (pid,)).fetchone()
+    if not row or who not in (row["p1"], row["p2"]) or not hmac.compare_digest(token.encode(), prop_token(pid, who).encode()):
+        abort(404)
+    prop = load_proposal(pid)
+    if request.method == "POST":
+        act = request.form.get("act")
+        if act == "answer" and not prop["match_id"]:
+            save_answers(prop, who, request.form)
+            flash("Saved.")
+        elif act == "book" and not prop["match_id"]:
+            try:
+                book_proposal(prop, who, request.form)
+            except ValueError as e:
+                flash(str(e))
+        return redirect(url_for("proposal_token", token=token))
+    return proposal_page(prop, who, token)
+
+
+# ---------- background jobs ----------
+def backup(now=None):
+    """One copy of the database a day in DATA_DIR/backups; older ones are removed."""
+    now = now or dt.datetime.now()
+    folder = os.path.join(DATA_DIR, "backups")
+    os.makedirs(folder, exist_ok=True)
+    target = os.path.join(folder, f"tennis-{now:%Y%m%d}.db")
+    if not os.path.exists(target):
+        src = sqlite3.connect(DB)
+        tmp = target + ".part"
+        dst = sqlite3.connect(tmp)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+            src.close()
+        os.replace(tmp, target)
+    for name in os.listdir(folder):
+        m = re.fullmatch(r"tennis-(\d{8})\.db", name)
+        if m and dt.datetime.strptime(m[1], "%Y%m%d") < now - dt.timedelta(days=BACKUP_DAYS):
+            os.remove(os.path.join(folder, name))
+
+
+def tick(now=None):
+    """Everything that happens on its own. Safe to call often; each job marks itself done."""
+    now = now or time.time()
+    with app.app_context():
+        backup()
+        if not mail.enabled():
+            return
+        for r in db().execute("SELECT id FROM matches WHERE winner IS NOT NULL AND finished_at>0 AND result_sent=0 AND finished_at<=?",
+                              (now - RESULT_DELAY,)).fetchall():
+            send_result(r["id"])
+        for r in db().execute("SELECT id FROM matches WHERE remind_at>0 AND remind_at<=? AND reminded=0", (now,)).fetchall():
+            send_reminder(get_match(r["id"]))
+        local = dt.datetime.fromtimestamp(now, mail.TZ)
+        if local.hour >= 9:
+            tomorrow = (local.date() + dt.timedelta(days=1)).isoformat()
+            for r in db().execute("SELECT id FROM matches WHERE planned=1 AND played=? AND day_reminded=0", (tomorrow,)).fetchall():
+                send_day_before(get_match(r["id"]))
+
+
+def loop():
+    while True:
+        try:
+            tick()
+        except Exception as e:                      # a failed job must not end the loop
+            print("background job failed:", repr(e), flush=True)
+        time.sleep(60)
+
+
+if os.environ.get("BACKGROUND", "1") != "0":
+    threading.Thread(target=loop, daemon=True, name="jobs").start()

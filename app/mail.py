@@ -59,7 +59,8 @@ def describe(e):
     text = f"{code} {reply}" if code else str(e)
     hint = ""
     if isinstance(e, smtplib.SMTPAuthenticationError):
-        hint = " Check SMTP_USER and SMTP_PASS."
+        hint = (" The server's IP address must be allowed in Brevo (Security > Authorized IPs)."
+                if code == 525 else " Check SMTP_USER and SMTP_PASS.")
     elif isinstance(e, smtplib.SMTPSenderRefused):
         hint = " Check that MAIL_FROM is an allowed sender."
     elif isinstance(e, ssl.SSLError):

@@ -4,7 +4,17 @@
 <h1>Statistics</h1>
 {% if not table %}<p class="muted">Statistics appear after the first finished match.</p>{% else %}
 
-<h2>Head-to-head</h2>
+{% if years|length > 1 %}
+<form method="get" class="row">
+  {% if a is not none %}<input type="hidden" name="a" value="{{ a }}">{% endif %}{% if b is not none %}<input type="hidden" name="b" value="{{ b }}">{% endif %}
+  <select name="year" aria-label="Season">
+    <option value="">All seasons</option>
+    {% for y in years %}<option value="{{ y }}" {{ 'selected' if y == year }}>{{ y }}</option>{% endfor %}
+  </select>
+  <button>Show</button>
+</form>
+{% endif %}
+<h2>Head-to-head{{ ' ' ~ year if year }}</h2>
 <form method="get" class="row">
   {% for key, cur in [('a', a), ('b', b)] %}
   <select name="{{ key }}" aria-label="Player {{ key|upper }}">
@@ -18,15 +28,29 @@
   {% else %}
   <div class="scroll"><table>
     <tr><th>{{ h2h.names[0] }}</th><th></th><th>{{ h2h.names[1] }}</th></tr>
-    {% for label, k in [('Matches won','w'),('Sets won','sw'),('Games won','gw'),('Tie-breaks won','tbw'),('Current streak','streak')] %}
+    {% for label, k in [('Matches won','w'),('Sets won','sw'),('Games won','gw'),('Tie-breaks won','tbw'),('Current streak','streak'),('Longest win streak','best')] %}
     <tr><td class="big">{{ h2h.a[k] }}</td><td class="muted">{{ label }}</td><td class="big">{{ h2h.b[k] }}</td></tr>
     {% endfor %}
+    {% if h2h.detail %}
+    {% for label, num, den, pct in [('Serve points won','spw','sp','spp'),('Break points won','bpw','bp','bpp')] %}
+    <tr><td class="big">{{ h2h.a[num] }}/{{ h2h.a[den] }}{% if h2h.a[pct] is not none %} <small>({{ h2h.a[pct] }}%)</small>{% endif %}</td><td class="muted">{{ label }}</td>
+        <td class="big">{{ h2h.b[num] }}/{{ h2h.b[den] }}{% if h2h.b[pct] is not none %} <small>({{ h2h.b[pct] }}%)</small>{% endif %}</td></tr>
+    {% endfor %}
+    <tr><td class="big">{{ h2h.a.run }}</td><td class="muted">Longest point run</td><td class="big">{{ h2h.b.run }}</td></tr>
+    {% endif %}
   </table></div>
+  {% if h2h.detail %}<p class="muted">Serve and break point numbers only count matches scored point by point.</p>{% endif %}
+  {% if h2h.chart %}
+  <svg class="chart" viewBox="0 0 320 120" role="img" aria-label="Matches won over time: {{ h2h.names[0] }} {{ h2h.total[0] }}, {{ h2h.names[1] }} {{ h2h.total[1] }}">
+    <polyline class="a" points="{{ h2h.chart[0] }}"/><polyline class="b" points="{{ h2h.chart[1] }}"/>
+  </svg>
+  <p class="muted">Matches won over time: solid {{ h2h.names[0] }}, dashed {{ h2h.names[1] }}.</p>
+  {% endif %}
   {{ matchlist(h2h.matches) }}
   {% endif %}
 {% endif %}
 
-<h2>All players</h2>
+<h2>Standings{{ ' ' ~ year if year else ' (all seasons)' }}</h2>
 <div class="scroll"><table>
   <tr><th>Player</th><th>W-L</th><th>Win %</th><th>Sets</th><th>Games</th><th>Tie-br.</th><th>Streak</th><th>Last 5</th></tr>
   {% for r in table %}

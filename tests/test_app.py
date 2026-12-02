@@ -1,10 +1,10 @@
-import os, re, sqlite3, sys, tempfile, unittest
+import datetime as dt, json, os, re, sqlite3, sys, tempfile, time, unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
 os.environ.update(DATA_DIR=tempfile.mkdtemp(), ADMIN_PASSWORD="correct-horse-battery", COOKIE_SECURE="0",
                   PUBLIC_URL="https://tennis.test", SMTP_HOST="smtp.test", MAIL_FROM="Tennis <t@tennis.test>",
-                  TZ="Europe/Stockholm")
+                  TZ="Europe/Stockholm", BACKGROUND="0")
 os.environ.pop("PIN", None)
 import app as web
 import auth
@@ -101,10 +101,26 @@ def q(sql, *args):
 def calendar_of(msg):
     return next(p for p in msg.walk() if p.get_content_type() == "text/calendar").get_content()
 
+    def test_set_and_match_point(self):
+        s = scoring.replay("AAAAAaaa", F)
+        self.assertEqual(s["point_for"], {"kind": "set", "player": 0})
+        s = scoring.replay("AAAAAaaa", dict(F, best_of=1))
+        self.assertEqual(s["point_for"], {"kind": "match", "player": 0})
+        self.assertIsNone(scoring.replay("AAAAaaa", F)["point_for"])
+
+    def test_point_stats(self):
+        pts = scoring.point_stats("aaaa" * 12, F, 0)
+        self.assertEqual(pts[0]["pw"], 48)
+        self.assertEqual(pts[0]["run"], 48)
+        self.assertEqual(pts[0]["sp"] + pts[1]["sp"], 48)
+        self.assertIsNone(scoring.point_stats("aaaA", F, 0))
+
 
 class Web(unittest.TestCase):
     def setUp(self):
         web.limiter.clear()
+        for t in ("proposal_answers", "proposal_dates", "proposals", "invites"):
+            q("delete from " + t)
         q("delete from matches")
         q("delete from players")
         self.sent = []
@@ -327,6 +343,185 @@ class Web(unittest.TestCase):
         self.assertEqual(self.post(ake, f"/match/{mid}/score", n="0", ev="a").status_code, 400)
         self.assertIn("Cia serves", self.post(ake, f"/match/{mid}/start", server="1").text)
 
+    def day(self, n):
+        return (dt.date.today() + dt.timedelta(days=n)).isoformat()
+
+    def finish_match(self, client, a, b, **extra):
+        return self.new(client, a, b, action="result", s1a="6", s1b="3", s2a="6", s2b="2", played=self.day(0), **extra)
+
+    def test_result_mail_and_reminder_with_turns(self):
+        ake = self.login("Åke")
+        _, mid = self.finish_match(ake, "Åke", "Bo", next_by="alternate", remind_days="7")
+        self.assertEqual(q("select booked_by, finished_at>0, result_sent from matches where id=?", mid),
+                         [(self.ids["Åke"], 1, 0)])
+        now = time.time()
+        web.tick(now + 60)
+        self.assertEqual(self.sent, [])                                   # too soon, Undo may reopen it
+        web.tick(now + 700)
+        self.assertEqual(len(self.sent), 2)
+        by_to = {m["To"]: m.get_body(("plain",)).get_content() for m in self.sent}
+        self.assertIn("Plan next game".lower(), by_to["bo@x.se"].lower() + "plan next game")
+        self.assertIn("/next/%d" % mid, by_to["bo@x.se"])                 # Bo books: Åke booked this one
+        self.assertNotIn("/next/%d" % mid, by_to["ake@x.se"])
+        web.tick(now + 800)
+        self.assertEqual(len(self.sent), 2)                               # sent once
+        self.sent.clear()
+        web.tick(time.time() + 8 * 86400)
+        self.assertEqual([m["To"] for m in self.sent], ["bo@x.se"])
+        self.assertEqual(self.sent[0]["Subject"], "Don't forget to book the next tennis match")
+        web.tick(time.time() + 20 * 86400)
+        self.assertEqual(len(self.sent), 1)                               # reminded once
+
+    def test_no_reminder_when_next_game_is_planned(self):
+        ake = self.login("Åke")
+        _, mid = self.finish_match(ake, "Åke", "Bo", remind_days="3")
+        web.tick(time.time() + 700)
+        self.new(ake, "Åke", "Bo", action="plan", played=self.day(5))
+        self.sent.clear()
+        web.tick(time.time() + 4 * 86400)
+        self.assertFalse([m for m in self.sent if "Don't forget" in m["Subject"]])
+        self.assertEqual(q("select reminded from matches where id=?", mid), [(1,)])
+
+    def test_nobody_books_means_no_reminder(self):
+        ake = self.login("Åke")
+        _, mid = self.finish_match(ake, "Åke", "Bo", next_by="nobody")
+        web.tick(time.time() + 700)
+        self.assertEqual(len(self.sent), 2)                               # the result still goes out
+        self.sent.clear()
+        web.tick(time.time() + 30 * 86400)
+        self.assertEqual(self.sent, [])
+
+    def test_old_results_never_mailed(self):
+        q("insert into matches(p1,p2,played,best_of,games,noad,mtb,sets,winner,live) values (?,?,?,3,6,0,0,?,0,0)",
+          self.ids["Åke"], self.ids["Bo"], "2026-01-01", '[{"score":[6,0],"tb":null,"mtb":false}]')
+        web.tick(time.time() + 10 * 86400)
+        self.assertEqual(self.sent, [])
+
+    def test_only_players_change_who_books(self):
+        ake = self.login("Åke")
+        _, mid = self.finish_match(ake, "Åke", "Bo")
+        cia = self.login("Cia")
+        self.assertEqual(self.post(cia, f"/match/{mid}/next", next_by="winner", remind_days="3").status_code, 403)
+        self.post(ake, f"/match/{mid}/next", next_by="winner", remind_days="3")
+        self.assertEqual(q("select next_by, remind_days from matches where id=?", mid), [("winner", 3)])
+        self.assertIn("Åke books the next game", ake.get(f"/match/{mid}").text)
+
+    def test_proposal_flow(self):
+        ake, bo = self.login("Åke"), self.login("Bo")
+        r = self.post(ake, "/proposal/new", p1=str(self.ids["Åke"]), p2=str(self.ids["Bo"]), best_of="3", games="6",
+                      next_by="loser", remind_days="7", day=[self.day(3), self.day(4), ""], after=["", "18:00", ""])
+        self.assertIn("/proposal/", r.request.path)
+        pid = int(r.request.path.rsplit("/", 1)[1])
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.sent[0]["To"], "bo@x.se")
+        link = re.search(r"/p/(\S+)", self.sent[0].get_body(("plain",)).get_content()).group(1)
+        anon = web.app.test_client()
+        self.assertEqual(anon.get("/p/" + link).status_code, 200)         # no login needed
+        self.assertEqual(anon.get("/p/" + link[:-1] + "0").status_code, 404)
+        self.assertEqual(anon.get("/proposal/%d" % pid).status_code, 302)
+        ids = [r[0] for r in q("select id from proposal_dates where proposal_id=? order by day", pid)]
+        self.sent.clear()
+        self.post(anon, "/p/" + link, act="answer", **{f"ok{ids[1]}": "on", f"after{ids[1]}": "19:00"})
+        page = anon.get("/p/" + link).text
+        self.assertIn("works for both, after 19:00", page)
+        self.assertEqual(self.sent[0]["To"], "ake@x.se")                  # the proposer hears about it
+        self.assertNotIn("Book it", ake.get("/proposal/%d" % pid).text.split("Choosing")[0])
+        self.assertIn("Book it", ake.get("/proposal/%d" % pid).text)
+        self.post(anon, "/p/" + link, act="book", day=self.day(4), time="18:30", place="Club")
+        self.assertEqual(q("select count(*) from matches"), [(0,)])        # too early for "after 19:00"
+        self.post(anon, "/p/" + link, act="book", day=self.day(3), time="18:30", place="Club")
+        self.assertEqual(q("select count(*) from matches"), [(0,)])        # that day does not work for both
+        self.post(anon, "/p/" + link, act="book", day=self.day(4), time="19:30", place="Club")
+        self.assertEqual(q("select planned, time, place, booked_by from matches"),
+                         [(1, "19:30", "Club", self.ids["Bo"])])
+        self.assertEqual(q("select match_id is not null from proposals"), [(1,)])
+        self.assertTrue([m for m in self.sent if "Invitation" in m["Subject"]])
+
+    def test_proposal_permissions_and_limits(self):
+        cia = self.login("Cia")
+        r = self.post(cia, "/proposal/new", p1=str(self.ids["Åke"]), p2=str(self.ids["Bo"]), best_of="3", games="6",
+                      next_by="loser", remind_days="7", day=[self.day(3)], after=[""])
+        self.assertEqual(q("select count(*) from proposals"), [(0,)])
+        ake = self.login("Åke")
+        self.post(ake, "/proposal/new", p1=str(self.ids["Åke"]), p2=str(self.ids["Bo"]), best_of="3", games="6",
+                  next_by="loser", remind_days="7", day=[self.day(-2)], after=[""])
+        self.assertEqual(q("select count(*) from proposals"), [(0,)])      # past days are refused
+        self.post(ake, "/proposal/new", p1=str(self.ids["Åke"]), p2=str(self.ids["Bo"]), best_of="3", games="6",
+                  next_by="loser", remind_days="7", day=[self.day(3)], after=["25:99"])
+        self.assertEqual(q("select count(*) from proposals"), [(0,)])
+        self.post(ake, "/proposal/new", p1=str(self.ids["Åke"]), p2=str(self.ids["Bo"]), best_of="3", games="6",
+                  next_by="loser", remind_days="7", day=[self.day(3)], after=[""])
+        pid = q("select id from proposals")[0][0]
+        self.assertEqual(self.post(cia, f"/proposal/{pid}", act="delete").status_code, 403)
+        self.post(ake, f"/proposal/{pid}", act="delete")
+        self.assertEqual(q("select count(*) from proposals"), [(0,)])
+
+    def test_day_before_reminder(self):
+        ake = self.login("Åke")
+        self.new(ake, "Åke", "Bo", action="plan", played=self.day(1), time="18:00", place="Club")
+        morning = dt.datetime.combine(dt.date.today(), dt.time(10), tzinfo=mail.TZ).timestamp()
+        web.tick(morning - 12 * 3600)
+        self.assertEqual(self.sent, [])                                   # too early in the day
+        self.sent.clear()
+        web.tick(morning)
+        self.assertEqual(sorted(m["To"] for m in self.sent), ["ake@x.se", "bo@x.se"])
+        web.tick(morning + 600)
+        self.assertEqual(len(self.sent), 2)                               # once
+
+    def test_backup_keeps_recent_days(self):
+        folder = os.path.join(web.DATA_DIR, "backups")
+        os.makedirs(folder, exist_ok=True)
+        old = os.path.join(folder, "tennis-20000101.db")
+        open(old, "w").close()
+        web.backup()
+        self.assertFalse(os.path.exists(old))
+        made = [n for n in os.listdir(folder) if n.endswith(".db")]
+        self.assertEqual(len(made), 1)
+        con = sqlite3.connect(os.path.join(folder, made[0]))
+        self.assertEqual(con.execute("select count(*) from players").fetchone(), (3,))
+        con.close()
+
+    def test_login_returns_to_the_page(self):
+        c = web.app.test_client()
+        c.get("/stats?a=1&b=2")
+        r = self.post(c, "/login", nickname="Bo", pin="482913")
+        self.assertEqual(r.request.full_path.rstrip("?"), "/stats?a=1&b=2")
+        c = web.app.test_client()
+        with c.session_transaction() as s:
+            s["next"] = "//evil.example"
+        r = c.post("/login", data={"nickname": "Bo", "pin": "482913", "csrf": "x"})
+        self.assertNotIn("evil", r.headers.get("Location", ""))
+
+    def test_stats_with_point_detail_and_season(self):
+        ev = "aaaa" * 12
+        st = scoring.replay(ev, F)
+        q("insert into matches(p1,p2,played,best_of,games,noad,mtb,events,sets,winner,live,first_server)"
+          " values (?,?,'2026-03-01',3,6,0,0,?,?,0,0,0)", self.ids["Åke"], self.ids["Bo"], ev, json.dumps(st["sets"]))
+        q("insert into matches(p1,p2,played,best_of,games,noad,mtb,sets,winner,live)"
+          " values (?,?,'2025-03-01',3,6,0,0,?,1,0)", self.ids["Åke"], self.ids["Bo"], '[{"score":[3,6],"tb":null,"mtb":false}]')
+        c = self.login("Bo")
+        a, b = self.ids["Åke"], self.ids["Bo"]
+        page = c.get(f"/stats?a={a}&b={b}").text
+        for part in ("Serve points won", "Longest point run", "Longest win streak", "<svg", "All seasons"):
+            self.assertIn(part, page)
+        page = c.get(f"/stats?a={a}&b={b}&year=2025").text
+        self.assertNotIn("Serve points won", page)
+        self.assertEqual(c.get("/stats?year=junk").status_code, 200)
+
+    def test_match_page_shows_next_game_tools(self):
+        ake = self.login("Åke")
+        _, mid = self.finish_match(ake, "Åke", "Bo")
+        page = ake.get(f"/match/{mid}").text
+        for part in ("Suggest dates for the next game", "Rematch", "Send the result mail now"):
+            self.assertIn(part, page)
+        self.assertIn("Bo books the next game", page)
+        self.assertNotIn("Rematch", self.login("Cia").get(f"/match/{mid}").text)
+
+    def test_hidden_buttons_stay_hidden(self):
+        with open(os.path.join(os.path.dirname(web.__file__), "static", "style.css")) as f:
+            css = f.read()
+        self.assertIn("[hidden]{display:none!important}", css)
+
     def test_app_files_without_login(self):
         for url in ("/manifest.webmanifest", "/sw.js", "/static/offline.html", "/static/icon-512.png"):
             r = web.app.test_client().get(url)
@@ -345,6 +540,9 @@ class MailErrors(unittest.TestCase):
         with mock.patch.object(mail.smtplib, "SMTP", side_effect=OSError("no route")):
             self.assertEqual(len(mail.send([mail.message("a@x.se", "s", "t")], errors)), 1)
         self.assertIn("SMTP_HOST", errors[0])
+        e = mail.smtplib.SMTPAuthenticationError(525, b"5.7.1 Unauthorized IP address")
+        self.assertIn("Authorized IPs", mail.describe(e))
+        self.assertNotIn("SMTP_PASS", mail.describe(e))
 
 
 class Upgrade(unittest.TestCase):

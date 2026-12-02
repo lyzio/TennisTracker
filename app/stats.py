@@ -1,5 +1,17 @@
+import scoring
+
+
 def empty():
-    return {"p": 0, "w": 0, "l": 0, "sw": 0, "sl": 0, "gw": 0, "gl": 0, "tbw": 0, "tbl": 0, "form": []}
+    return {"p": 0, "w": 0, "l": 0, "sw": 0, "sl": 0, "gw": 0, "gl": 0, "tbw": 0, "tbl": 0, "form": [],
+            "dm": 0, "sp": 0, "spw": 0, "bp": 0, "bpw": 0, "pw": 0, "pt": 0, "run": 0}
+
+
+def attach_detail(matches):
+    """Add m["pts"]: serve numbers for matches scored point by point, else None."""
+    for m in matches:
+        fmt = {k: m[k] for k in ("best_of", "games", "noad", "mtb")}
+        m["pts"] = scoring.point_stats(m["events"], fmt, m["first_server"]) if m["winner"] is not None else None
+    return matches
 
 
 def add(row, m, side):
@@ -8,6 +20,13 @@ def add(row, m, side):
     row["p"] += 1
     row["w" if won else "l"] += 1
     row["form"].append("W" if won else "L")
+    if m.get("pts"):
+        mine, theirs = m["pts"][side], m["pts"][1 - side]
+        row["dm"] += 1
+        for k in ("sp", "spw", "bp", "bpw", "pw"):
+            row[k] += mine[k]
+        row["pt"] += mine["pw"] + theirs["pw"]
+        row["run"] = max(row["run"], mine["run"])
     for s in m["sets"]:
         mine, theirs = s["score"][side], s["score"][1 - side]
         row["sw" if mine > theirs else "sl"] += 1
@@ -31,6 +50,13 @@ def finish(row):
         n += 1
     row["streak"] = f"{form[-1]}{n}" if form else "–"
     row["last5"] = form[-5:]
+    best = run = 0
+    for r in form:
+        run = run + 1 if r == "W" else 0
+        best = max(best, run)
+    row["best"] = best
+    for key, num, den in (("spp", "spw", "sp"), ("bpp", "bpw", "bp"), ("pwp", "pw", "pt")):
+        row[key] = round(100 * row[num] / row[den]) if row[den] else None
     return row
 
 
@@ -64,3 +90,27 @@ def matrix(ids, matches):
         grid[w][l][0] += 1
         grid[l][w][1] += 1
     return grid
+
+
+def progress(a, b, matches):
+    """Running number of matches won by each of a and b, after each of their matches."""
+    wa = wb = 0
+    series = [(0, 0)]
+    for m in matches:
+        if {m["p1"], m["p2"]} != {a, b}:
+            continue
+        winner = m["p1"] if m["winner"] == 0 else m["p2"]
+        wa += winner == a
+        wb += winner == b
+        series.append((wa, wb))
+    return series
+
+
+def chart(series, width=320, height=120, pad=14):
+    """Two polylines (as SVG point lists) for a progress series."""
+    n, top = len(series) - 1, max(max(x) for x in series) or 1
+
+    def xy(i, v):
+        return f"{pad + (width - 2 * pad) * (i / n if n else 0):.1f},{height - pad - (height - 2 * pad) * v / top:.1f}"
+
+    return [" ".join(xy(i, pt[k]) for i, pt in enumerate(series)) for k in (0, 1)]

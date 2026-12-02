@@ -8,7 +8,13 @@ Flask + SQLite in one container.
 * Only the two players in a match, and the admin, can change it.
 * Optional mail: PIN links, and game invitations with calendar file and accept/decline.
 * Live scoring, point by point or whole games, with undo. Or type in the result.
-* Planned games with date, time and place.
+* Planned games with date, time and place, and a reminder mail the day before.
+* After a match: result mail to both players, and a choice of who books the next game (loser, winner, take turns or nobody),
+  with an automatic "Don't forget to book the next tennis match" reminder after 3, 7 or 14 days.
+* Date suggestions, like Doodle: suggest days (optionally "after 18:00"), the other player marks which work,
+  and either one books the real time and place, which sends the invitation.
+* Set point and match point notices while scoring; serve and break point statistics, win streaks, a progress chart and seasons.
+* A daily backup of the database.
 * Links to recordings on each match.
 * Head-to-head between any two players, a table and a who-beats-whom grid.
 * A short rules summary with a link to the official Rules of Tennis.
@@ -103,7 +109,11 @@ MAIL_FROM=Tennis <tennis@example.com>
 ## Handy
 
 * After editing `tennis.env`: `podman-compose -f tennis-compose.yaml up -d --force-recreate`.
-* Backup (needs the `sqlite3` package): `sqlite3 /opt/container-data/tennis/data/tennis.db ".backup tennis-backup.db"`
+* Backups: a copy of the database is made every day in `/opt/container-data/tennis/data/backups/`. The last 14 days are kept
+  (`BACKUP_DAYS=30` in `tennis.env` changes that). Restore: stop the container, copy a `tennis-YYYYMMDD.db` over
+  `data/tennis.db` (remove `tennis.db-wal` and `tennis.db-shm` next to it), `sudo chown 1000:1000` it, start again.
+* Mails after a match: the result goes out about 10 minutes after the last point (so Undo still works), once. Results entered
+  before this version are never mailed. The match page has "Send the result mail now".
 * Player login stays 90 days, admin 12 hours. Wrong guesses are limited: 5 per 15 minutes and 20 per day per player.
 * Save as app: Android/Chrome shows a button; on iPhone use Share → Add to Home Screen.
 

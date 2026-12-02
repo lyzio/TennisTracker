@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>{{ p.names[0] }} – {{ p.names[1] }}</h1>
+<p class="muted">Choosing a day{{ ' · ' ~ p.note if p.note }} · {{ 'One set' if p.best_of == 1 else 'Best of %d' % p.best_of }}</p>
+{% set action = url_for('proposal_token', token=token) if token else url_for('proposal_view', pid=p.id) %}
+{% if p.match_id and match %}
+<p class="winner">Booked: {{ match.played }}{{ ' ' ~ match.time if match.time }}{{ ' · ' ~ match.place if match.place }}</p>
+{% if not token %}<a class="button primary" href="{{ url_for('match', mid=match.id) }}">Open the game</a>{% endif %}
+{% else %}
+<form method="post" action="{{ action }}">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="act" value="answer">
+  <ul class="datelist">
+  {% for d in p.dates %}
+    <li class="{{ 'works' if d.works }}{{ ' past' if d.past }}">
+      <b>{{ d.day }}</b>{% if d.works %} · works for both{{ ', after ' ~ d.after if d.after }}{% endif %}
+      {% for pl in (p.p1, p.p2) %}{% set a = d.answers[pl] %}
+      <div class="who"><span>{{ names[pl] }}</span>
+        <span>{% if a is none %}no answer yet{% elif a.ok %}works{{ ', after ' ~ a.after if a.after }}{% else %}does not work{% endif %}</span></div>
+      {% endfor %}
+      {% if who and not d.past %}{% set mine = d.answers[who] %}
+      <label class="check"><input type="checkbox" name="ok{{ d.id }}" {{ 'checked' if mine and mine.ok }}> This works for me</label>
+      <label>after <input type="time" name="after{{ d.id }}" value="{{ mine.after if mine and mine.ok else '' }}"></label>
+      {% endif %}
+      {% if not token and can and not d.past %}
+      <button class="link" form="remove{{ d.id }}">Remove this day</button>
+      {% endif %}
+    </li>
+  {% endfor %}
+  </ul>
+  {% if who %}<button class="primary">Save my answers</button>
+  <p class="muted">Tick nothing and save if none of these days work.</p>{% endif %}
+</form>
+{% for d in p.dates %}{% if not token and can %}
+<form id="remove{{ d.id }}" method="post" action="{{ action }}"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="act" value="remove"><input type="hidden" name="date" value="{{ d.id }}"></form>{% endif %}{% endfor %}
+
+{% set good = p.dates|selectattr('works')|list %}
+{% if good and (who or can) %}
+<h2>Book it</h2>
+<p class="muted">When the court is booked, pick the day and enter the real time and place. An invitation goes to the other player.</p>
+<form method="post" action="{{ action }}">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="act" value="book">
+  <label>Day <select name="day">{% for d in good %}<option value="{{ d.day }}">{{ d.day }}{{ ' (after ' ~ d.after ~ ')' if d.after }}</option>{% endfor %}</select></label>
+  <label>Time <input type="time" name="time"></label>
+  <label>Place <input name="place" maxlength="80" placeholder="Club, court…"></label>
+  <button class="primary">Book this game</button>
+</form>
+{% elif p.dates and not good %}<p class="muted">No day works for both yet.</p>{% endif %}
+
+{% if not token and can %}
+<details><summary>Add more days</summary>
+<form method="post" action="{{ action }}">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="act" value="add">
+  {% for i in range(3) %}<div class="row"><input type="date" name="day" min="{{ today }}" aria-label="New day {{ i + 1 }}"><label>after <input type="time" name="after"></label></div>{% endfor %}
+  <button>Add</button>
+</form></details>
+<form method="post" action="{{ action }}">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="act" value="delete">
+  <label class="check"><input type="checkbox" required> Yes, delete this suggestion</label>
+  <button class="danger">Delete</button>
+</form>
+{% endif %}
+{% endif %}
+{% endblock %}
