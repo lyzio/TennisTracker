@@ -115,14 +115,14 @@ def _fold(line):
     return "\r\n".join(out + [cur])
 
 
-def calendar(uid, sequence, date, clock, summary, place, description, cancel=False):
-    """A 90 minute event, or an all-day event when no time is set."""
+def calendar(uid, sequence, date, clock, summary, place, description, cancel=False, minutes=90):
+    """An event of `minutes` (the booked time), or an all-day event when no time is set."""
     day = dt.date.fromisoformat(date)
     stamp = "%Y%m%dT%H%M%SZ"
     if clock:
         start = dt.datetime.combine(day, dt.time.fromisoformat(clock), TZ).astimezone(dt.timezone.utc)
         when = [f"DTSTART:{start.strftime(stamp)}",
-                f"DTEND:{(start + dt.timedelta(minutes=90)).strftime(stamp)}"]
+                f"DTEND:{(start + dt.timedelta(minutes=minutes)).strftime(stamp)}"]
     else:
         when = [f"DTSTART;VALUE=DATE:{day:%Y%m%d}", f"DTEND;VALUE=DATE:{day + dt.timedelta(days=1):%Y%m%d}"]
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//TennisTracker//EN",

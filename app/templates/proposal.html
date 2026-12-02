@@ -4,7 +4,7 @@
 <p class="muted">Choosing a day{{ ' · ' ~ p.note if p.note }} · {{ 'One set' if p.best_of == 1 else 'Best of %d' % p.best_of }}</p>
 {% set action = url_for('proposal_token', token=token) if token else url_for('proposal_view', pid=p.id) %}
 {% if p.match_id and match %}
-<p class="winner">Booked: {{ match.played }}{{ ' ' ~ match.time if match.time }}{{ ' · ' ~ match.place if match.place }}</p>
+<p class="winner">Booked: {{ match.played }}{{ ' ' ~ clock_span(match) if match.time }}{{ ' · ' ~ match.place if match.place }}</p>
 {% if not token %}<a class="button primary" href="{{ url_for('match', mid=match.id) }}">Open the game</a>{% endif %}
 {% else %}
 <form method="post" action="{{ action }}">
@@ -44,6 +44,7 @@
   <input type="hidden" name="act" value="book">
   <label>Day <select name="day">{% for d in good %}<option value="{{ d.day }}">{{ d.day }}{{ ' (after ' ~ d.after ~ ')' if d.after }}</option>{% endfor %}</select></label>
   <label>Time <input type="time" name="time"></label>
+  <label>Booked length <select name="length">{% for k, t in DURATIONS.items() %}<option value="{{ k }}" {{ 'selected' if k == 60 }}>{{ t }}</option>{% endfor %}</select></label>
   <label>Place <input name="place" maxlength="80" placeholder="Club, court…" list="saved-places" autocomplete="off"></label>
   <datalist id="saved-places">{% for n in saved_places() %}<option value="{{ n }}">{% endfor %}</datalist>
   <button class="primary">Book this game</button>

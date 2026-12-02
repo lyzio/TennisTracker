@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "_macros.html" import nextfields, kindfields %}
 {% block body %}
-<p class="muted">{{ m.played }}{{ ' ' ~ m.time if m.time }}{{ ' · ' ~ m.place if m.place }} · {{ 'One set' if m.best_of == 1 else 'Best of %d' % m.best_of }} · sets to {{ m.games }}{{ ' · match tie-break' if m.mtb }}{{ ' · no-ad' if m.noad }}{{ ' · ' ~ SURFACES[m.surface] if m.surface }}{{ ' · ' ~ KINDS[m.kind] if m.kind }}</p>
+<p class="muted">{{ m.played }}{{ ' ' ~ clock_span(m) if m.time }}{{ ' · ' ~ m.place if m.place }} · {{ 'One set' if m.best_of == 1 else 'Best of %d' % m.best_of }} · sets to {{ m.games }}{{ ' · match tie-break' if m.mtb }}{{ ' · no-ad' if m.noad }}{{ ' · ' ~ SURFACES[m.surface] if m.surface }}{{ ' · ' ~ KINDS[m.kind] if m.kind }}</p>
 {% if m.note %}<p>{{ m.note }}</p>{% endif %}
 
 {% if m.planned %}

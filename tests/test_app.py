@@ -707,6 +707,27 @@ class Web(unittest.TestCase):
         self.assertEqual(q("select paid1, paid2 from matches where id=?", mid), [(0, 1000)])
         self.assertEqual([r[:3] for r in self.balances()], [("Åke", "Bo", 500)])
 
+    def test_booked_length_in_calendar_and_pages(self):
+        ake = self.login("Åke")
+        _, mid = self.new(ake, "Åke", "Bo", action="plan", played=self.day(3), time="18:00", length="60", place="Hall")
+        self.assertEqual(q("select duration from matches where id=?", mid), [(60,)])
+        self.assertIn("18:00\u201319:00", ake.get(f"/match/{mid}").text)
+        ics = ake.get(f"/match/{mid}/calendar.ics").get_data(as_text=True)
+        start, end = (re.search(rf"{k}:(\d+T\d+Z)", ics).group(1) for k in ("DTSTART", "DTEND"))
+        self.assertEqual(int(end[9:11]) * 60 + int(end[11:13]) - int(start[9:11]) * 60 - int(start[11:13]), 60)
+        self.post(ake, f"/match/{mid}/invite")
+        self.assertIn("18:00\u201319:00", dict(self.sent[-1].items()).get("Subject", "") + self.sent[-1].get_body(("html",)).get_content())
+        self.sent.clear()
+        self.post(ake, f"/match/{mid}/plan", played=self.day(3), time="18:00", length="120", place="Hall", best_of="3",
+                  games="6", next_by="loser", remind_days="7")                             # only the length changed
+        self.assertEqual(q("select duration from matches where id=?", mid), [(120,)])
+        self.assertTrue([m for m in self.sent if "Changed" in m["Subject"]])               # the other one is told
+        self.post(ake, f"/match/{mid}/plan", played=self.day(3), time="18:00", length="77", place="Hall", best_of="3",
+                  games="6", next_by="loser", remind_days="7")
+        self.assertEqual(q("select duration from matches where id=?", mid), [(120,)])      # unknown length refused
+        q("update matches set duration=90 where id=?", mid)
+        self.assertIn("18:00\u201319:30", ake.get(f"/match/{mid}").text)
+
     def test_planned_match_can_get_details(self):
         ake = self.login("Åke")
         _, mid = self.new(ake, "Åke", "Bo", action="plan", played=self.day(3), surface="hard", kind="friendly")

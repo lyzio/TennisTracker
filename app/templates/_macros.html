@@ -7,7 +7,7 @@
 <ul class="matches">
 {% for m in ms %}
   <li><a href="{{ url_for('match', mid=m.id) }}">
-    <small>{{ m.played }}{{ ' ' ~ m.time if m.time }}{{ ' · ' ~ m.place if m.place }}{% if m.winner is none and not m.planned %} · in progress{% endif %}</small>
+    <small>{{ m.played }}{{ ' ' ~ clock_span(m) if m.time }}{{ ' · ' ~ m.place if m.place }}{% if m.winner is none and not m.planned %} · in progress{% endif %}</small>
     <span><b class="{{ 'win' if m.winner == 0 }}">{{ m.names[0] }}</b> – <b class="{{ 'win' if m.winner == 1 }}">{{ m.names[1] }}</b></span>
     {% if not m.planned %}<span class="score">{{ m.score or '0-0' }}</span>{% endif %}
   </a></li>
@@ -30,6 +30,9 @@
 {% macro whenfields(f, date) %}
 <label>Date <input type="date" name="played" value="{{ f.get('played', date) }}" required></label>
 <label>Time (optional) <input type="time" name="time" value="{{ f.get('time', '') }}"></label>
+<label>Booked length <select name="length">
+  {% for k, t in DURATIONS.items() %}<option value="{{ k }}" {{ 'selected' if f.get('length', '60') == k|string }}>{{ t }}</option>{% endfor %}
+</select></label>
 <label>Place <input name="place" value="{{ f.get('place', '') }}" maxlength="80" placeholder="Club, court…" list="saved-places" autocomplete="off"></label>
 <datalist id="saved-places">{% for n in saved_places() %}<option value="{{ n }}">{% endfor %}</datalist>
 <label>Note <input name="note" value="{{ f.get('note', '') }}" maxlength="200" placeholder="Balls, weather…"></label>

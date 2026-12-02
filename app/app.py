@@ -40,6 +40,8 @@ PUSH_KINDS = {"result": "The result of a match", "book": "Reminder to book the n
               "invite": "Invitations, changes and cancellations", "answer": "Date suggestions and answers",
               "day": "The day before a game", "soon": "Time to get ready"}
 PUSH_LEADS = {0: "Off", 30: "30 minutes before", 60: "1 hour before", 120: "2 hours before", 180: "3 hours before"}
+DURATIONS = {30: "30 min", 45: "45 min", 60: "1 hour", 75: "1 h 15 min", 90: "1 h 30 min", 105: "1 h 45 min",
+             120: "2 hours", 150: "2 h 30 min", 180: "3 hours"}
 CURRENCY = os.environ.get("CURRENCY", "kr").strip()[:5]
 
 SCHEMA = """
@@ -116,6 +118,7 @@ ADDED = {
                 "day_reminded": "INTEGER NOT NULL DEFAULT 0",
                 "racket1": "INTEGER", "racket2": "INTEGER", "cost": "INTEGER NOT NULL DEFAULT 0",
                 "paid_by": "INTEGER", "settled": "INTEGER NOT NULL DEFAULT 0",
+                "duration": "INTEGER NOT NULL DEFAULT 90",
                 "paid1": "INTEGER NOT NULL DEFAULT 0", "paid2": "INTEGER NOT NULL DEFAULT 0",
                 "surface": "TEXT NOT NULL DEFAULT ''", "kind": "TEXT NOT NULL DEFAULT ''"},
     "players": {"email": "TEXT NOT NULL DEFAULT ''", "pin_hash": "TEXT NOT NULL DEFAULT ''",
@@ -216,6 +219,14 @@ def money(cents):
     return f"{whole}" + (f".{rest:02d}" if rest else "") + f" {CURRENCY}"
 
 
+def clock_span(m):
+    """'18:00–19:00' from the start time and the booked length, or '' without a time."""
+    if not m["time"]:
+        return ""
+    start = dt.datetime.combine(dt.date.today(), dt.time.fromisoformat(m["time"]))
+    return f"{m['time']}\u2013{(start + dt.timedelta(minutes=m['duration'])):%H:%M}"
+
+
 def cents_input(c):
     return "" if not c else f"{c / 100:.2f}".rstrip("0").rstrip(".")
 
@@ -226,7 +237,7 @@ def saved_places():
 
 app.jinja_env.globals.update(csrf_token=csrf_token, can_edit=can_edit, mail_enabled=mail.enabled,
                              NEXT_BY=NEXT_BY, REMIND_DAYS=REMIND_DAYS, SURFACES=SURFACES, KINDS=KINDS,
-                             money=money, cents_input=cents_input, saved_places=saved_places, PUSH_KINDS=PUSH_KINDS, PUSH_LEADS=PUSH_LEADS)
+                             money=money, cents_input=cents_input, clock_span=clock_span, DURATIONS=DURATIONS, saved_places=saved_places, PUSH_KINDS=PUSH_KINDS, PUSH_LEADS=PUSH_LEADS)
 
 
 def safe_next(path):
@@ -733,6 +744,17 @@ def read_money(text):
     return cents
 
 
+def read_length(f):
+    """Booked length in minutes. A form without the field gets one hour."""
+    try:
+        minutes = int(f.get("length", 60))
+    except ValueError:
+        minutes = -1
+    if minutes not in DURATIONS:
+        raise ValueError("Choose how long the court is booked.")
+    return minutes
+
+
 def read_when(f):
     """(date, time, place, note) from a form."""
     try:
@@ -794,6 +816,7 @@ def new_match():
                 raise ValueError("You can only add matches that you play in yourself.")
             fmt = read_format(f)
             played, clock, place, note = read_when(f)
+            minutes = read_length(f)
             next_by, remind_days = read_next(f)
             surface, kind = read_kind(f)
             action = f.get("action")
@@ -806,14 +829,14 @@ def new_match():
             with db():
                 mid = db().execute(
                     "INSERT INTO matches(p1,p2,played,time,place,note,best_of,games,noad,mtb,first_server,"
-                    "sets,winner,live,planned,next_by,remind_days,booked_by,finished_at,surface,kind,racket1,racket2)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "sets,winner,live,planned,next_by,remind_days,booked_by,finished_at,surface,kind,racket1,racket2,duration)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (p1, p2, played, clock, place, note, fmt["best_of"], fmt["games"], fmt["noad"], fmt["mtb"],
                      int(f.get("server") == "1"), json.dumps(sets), winner,
                      int(action == "live"), int(action == "plan"), next_by, remind_days,
                      g.player["id"] if g.player and g.player["id"] in (p1, p2) else None,
                      time.time() if winner is not None else 0, surface, kind,
-                     default_racket(p1), default_racket(p2))).lastrowid
+                     default_racket(p1), default_racket(p2), minutes)).lastrowid
             return redirect(url_for("match", mid=mid))
     defaults = request.args if request.args else ({"p1": str(g.player["id"])} if g.player else {})
     return render_template("new.html", players=players(), today=dt.date.today().isoformat(),
@@ -963,6 +986,7 @@ def plan_match(mid):
         try:
             fmt = read_format(request.form)
             played, clock, place, note = read_when(request.form)
+            minutes = read_length(request.form)
             next_by, remind_days = read_next(request.form)
             booked_by = read_booked_by(request.form, m)
         except ValueError as e:
@@ -970,16 +994,17 @@ def plan_match(mid):
         else:
             with db():
                 db().execute("UPDATE matches SET played=?, time=?, place=?, note=?, best_of=?, games=?, noad=?,"
-                             " mtb=?, next_by=?, remind_days=?, booked_by=? WHERE id=? AND planned=1",
+                             " mtb=?, next_by=?, remind_days=?, booked_by=?, duration=? WHERE id=? AND planned=1",
                              (played, clock, place, note, fmt["best_of"], fmt["games"], fmt["noad"],
-                              fmt["mtb"], next_by, remind_days, booked_by, mid))
-            if (played, clock, place) != (m["played"], m["time"], m["place"]):
+                              fmt["mtb"], next_by, remind_days, booked_by, minutes, mid))
+            if (played, clock, place, minutes) != (m["played"], m["time"], m["place"], m["duration"]):
                 notify_change(mid)
             return redirect(url_for("match", mid=mid))
     values = request.form
     if request.method == "GET":
         values = {k: str(m[k]) for k in ("played", "time", "place", "note", "best_of", "games", "next_by", "remind_days")}
         values["booked_by"] = str(m["booked_by"] or "")
+        values["length"] = str(m["duration"])
         values.update({k: "on" for k in ("noad", "mtb") if m[k]})
     return render_template("plan.html", m=m, f=values)
 
@@ -1117,7 +1142,7 @@ def invite_mail(m, invite, kind):
         lines += ["", "Accept or decline:", button[1]]
     host = urlsplit(mail.PUBLIC_URL).hostname
     ics = mail.calendar(f"{m['uid']}@{host}", m["sequence"] + int(cancelled), m["played"], m["time"], title,
-                        m["place"], m["note"], cancel=cancelled)
+                        m["place"], m["note"], cancel=cancelled, minutes=m["duration"])
     subject = {"invited": "Invitation", "changed": "Changed", "cancelled": "Cancelled"}[kind]
     heading, intro = {
         "invited": ("You're invited to play", f"Hi {invite['name']}, are you up for a game?"),
@@ -1125,7 +1150,7 @@ def invite_mail(m, invite, kind):
         "cancelled": ("Game cancelled", f"Hi {invite['name']}, this game is off."),
     }[kind]
     sets = "One set" if m["best_of"] == 1 else f"Best of {m['best_of']} sets"
-    details = [("Date", nice_date(m["played"])), ("Time", m["time"] or "Not set")]
+    details = [("Date", nice_date(m["played"])), ("Time", clock_span(m) or "Not set")]
     details += [(label, value) for label, value in (("Place", m["place"]), ("Note", m["note"])) if value]
     details.append(("Format", sets))
     html = designed(title=heading, intro=[intro], players=m["names"], details=details, button=button,
@@ -1452,7 +1477,7 @@ def match_ics(m):
         m["uid"] = db().execute("SELECT uid FROM matches WHERE id=?", (m["id"],)).fetchone()["uid"]
     host = urlsplit(mail.PUBLIC_URL).hostname or request.host.split(":")[0] if request else "tennis"
     return mail.calendar(f"{m['uid']}@{host}", m["sequence"], m["played"], m["time"],
-                         f"Tennis: {m['names'][0]} - {m['names'][1]}", m["place"], m["note"])
+                         f"Tennis: {m['names'][0]} - {m['names'][1]}", m["place"], m["note"], minutes=m["duration"])
 
 
 @app.route("/match/<int:mid>/calendar.ics")
@@ -1474,7 +1499,7 @@ def send_day_before(m):
         if not rec or answers.get(pid) == "no":
             continue
         other = m["names"][1] if pid == m["p1"] else m["names"][0]
-        details = [("Date", nice_date(m["played"])), ("Time", m["time"] or "Not set")]
+        details = [("Date", nice_date(m["played"])), ("Time", clock_span(m) or "Not set")]
         details += [(k, v) for k, v in (("Place", m["place"]),) if v]
         got = notify([pid], "day", f"Tennis tomorrow against {other}",
                      ", ".join(v for v in (m["time"], m["place"]) if v) or "Time not set", f"/match/{m['id']}")
@@ -1762,7 +1787,7 @@ def proposal_page(prop, who, token=None):
     names = players()
     return render_template("proposal.html", p=prop, who=who, token=token, names=names,
                            can=proposal_can_edit(prop) if token is None else False,
-                           match=db().execute("SELECT id, played, time, place FROM matches WHERE id=?",
+                           match=db().execute("SELECT id, played, time, place, duration FROM matches WHERE id=?",
                                               (prop["match_id"],)).fetchone() if prop["match_id"] else None,
                            today=dt.date.today().isoformat(), max_dates=MAX_DATES)
 
@@ -1806,15 +1831,16 @@ def book_proposal(prop, who, form):
         raise ValueError("Pick one of the days that work for both.")
     played, clock, place, note = read_when({"played": day, "time": form.get("time", ""), "place": form.get("place", ""),
                                             "note": prop["note"]})
+    minutes = read_length(form)
     if good[day]["after"] and clock and clock < good[day]["after"]:
         raise ValueError(f"That day only works after {good[day]['after']}.")
     with db():
         mid = db().execute(
             "INSERT INTO matches(p1,p2,played,time,place,note,best_of,games,noad,mtb,first_server,sets,winner,live,planned,"
-            "next_by,remind_days,booked_by,racket1,racket2) VALUES (?,?,?,?,?,?,?,?,?,?,0,'[]',NULL,0,1,?,?,?,?,?)",
+            "next_by,remind_days,booked_by,racket1,racket2,duration) VALUES (?,?,?,?,?,?,?,?,?,?,0,'[]',NULL,0,1,?,?,?,?,?,?)",
             (prop["p1"], prop["p2"], played, clock, place, note, prop["best_of"], prop["games"], prop["noad"],
              prop["mtb"], prop["next_by"], prop["remind_days"], who or None,
-             default_racket(prop["p1"]), default_racket(prop["p2"]))).lastrowid
+             default_racket(prop["p1"]), default_racket(prop["p2"]), minutes)).lastrowid
         db().execute("UPDATE proposals SET match_id=? WHERE id=?", (mid, prop["id"]))
     if mail.enabled() and who:
         send_invites(mid, sender=who)

@@ -4,7 +4,7 @@
 <div class="login card">
   {{ brand() }}
   <h1>{{ m.names[0] }} – {{ m.names[1] }}</h1>
-  <p>{{ m.played }} {{ m.time }}{% if m.place %}<br>{{ m.place }}{% endif %}</p>
+  <p>{{ m.played }} {{ clock_span(m) }}{% if m.place %}<br>{{ m.place }}{% endif %}</p>
   {% if not m.planned %}<p class="muted">This game has already been played or started.</p>
   {% else %}
   <p>{{ who }}, are you in?
