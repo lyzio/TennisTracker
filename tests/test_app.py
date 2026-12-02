@@ -669,6 +669,17 @@ class Web(unittest.TestCase):
         self.assertIn('addEventListener("push"', js)
         self.assertIn("notificationclick", js)
 
+    def test_planned_match_can_get_details(self):
+        ake = self.login("Åke")
+        _, mid = self.new(ake, "Åke", "Bo", action="plan", played=self.day(3), surface="hard", kind="friendly")
+        page = ake.get(f"/match/{mid}").text
+        for part in ("Rackets, surface, court cost", "Save cost", "Hard court"):
+            self.assertIn(part, page)
+        self.post(ake, f"/match/{mid}/cost", amount="200", paid_by=str(self.ids["Bo"]))
+        self.post(ake, f"/match/{mid}/kind", surface="indoor", kind="league")
+        self.assertEqual(q("select cost, surface, kind from matches where id=?", mid), [(20000, "indoor", "league")])
+        self.assertIn("Bo paid 200 kr", ake.get(f"/match/{mid}").text)
+
     def test_add_to_calendar(self):
         ake = self.login("Åke")
         _, mid = self.new(ake, "Åke", "Bo", action="plan", played=self.day(3), time="18:00", place="Club")
