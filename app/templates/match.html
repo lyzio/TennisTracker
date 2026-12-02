@@ -84,6 +84,8 @@
 
 {% if m.winner is not none %}
 <p class="winner">{{ m.names[m.winner] }} wins</p>
+{% if timing %}<p class="muted">Played for {{ timing.total }}{% if timing.game %} · longest game {{ timing.game[0] }} ({{ timing.game[1] }}){% endif %}</p>{% endif %}
+{% for t in milestones %}<p class="note">{{ t }}</p>{% endfor %}
 <p><a href="{{ url_for('stats_page', a=m.p1, b=m.p2) }}">Head-to-head: {{ m.names[0] }} vs {{ m.names[1] }}</a></p>
 <h2>Next game</h2>
 {% if planner %}<p>{{ planner }} books the next game.</p>{% else %}<p class="muted">Nobody is set to book the next game.</p>{% endif %}

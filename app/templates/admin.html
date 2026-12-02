@@ -55,4 +55,18 @@
   <button name="action" value="testmail">Send test</button>
 </form>
 {% else %}<p class="muted">Not set up. Add PUBLIC_URL, SMTP_HOST and MAIL_FROM to tennis.env.</p>{% endif %}
+
+<h2>Backup off the server</h2>
+{% if offsite.problem %}<p class="note">{{ offsite.problem }}</p>
+{% elif not offsite.on %}<p class="muted">Not turned on. The daily backups stay on this server only. To copy them, encrypted, to another machine, set BACKUP_TARGET (sftp, s3 or webdav), BACKUP_PASSWORD and the settings for that target in tennis.env. See the README.</p>
+{% else %}
+<p>Target: <b>{{ offsite.target|upper }}</b> {{ offsite.where }} · keeping the newest {{ offsite.keep }} copies.</p>
+<p>Last copy that worked: <b>{{ when_text(offsite.ok) }}</b>{% if offsite.name %} ({{ offsite.name }}){% endif %}.</p>
+{% if offsite.error %}<p class="note">Last problem ({{ when_text(offsite.error_at) }}): {{ offsite.error }}</p>{% endif %}
+<form method="post">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <button name="action" value="offsite">Copy now</button>
+</form>
+<p class="muted">Keep the backup password somewhere other than this server too. Without it the copies cannot be opened.</p>
+{% endif %}
 {% endblock %}

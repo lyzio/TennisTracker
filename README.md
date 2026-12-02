@@ -14,7 +14,7 @@ Flask + SQLite in one container.
 * Date suggestions, like Doodle: suggest days (optionally "after 18:00"), the other player marks which work,
   and either one books the real time and place, which sends the invitation.
 * Set point and match point notices while scoring; serve and break point statistics, win streaks, a progress chart and seasons.
-* A daily backup of the database.
+* A daily backup of the database, and optionally an encrypted copy of it on another machine (SFTP, S3 or WebDAV).
 * Notifications (Web Push) on phones and computers where the app is saved: results, reminders, invitations, date suggestions,
   the day before, and "time to get ready" a chosen time before a game (30 min to 3 h). Per player and per kind, set under Me.
   Needs `PUBLIC_URL` (HTTPS). On iPhone the site must be added to the Home Screen first. Turn off for everyone with `PUSH=0`.
@@ -22,6 +22,9 @@ Flask + SQLite in one container.
 * "I can't come" (cancels the game and suggests new days), saved places, court cost with a running balance, surface and match type.
 * Links to recordings on each match.
 * Head-to-head between any two players, a table and a who-beats-whom grid.
+* Elo rating next to win % in the standings, "Året i tennis" (a player's year: matches, streak, most played opponent, win %
+  per surface), and milestones after a match ("10th meeting", "first win over X in 7 matches", "longest match").
+* Playing time: matches scored point by point show how long they took and the longest game; the stats page lists the longest matches.
 * A short rules summary with a link to the official Rules of Tennis.
 * Can be saved as an app on the phone (needs HTTPS).
 
@@ -103,6 +106,52 @@ SMTP_PASS=<Brevo SMTP key>
 MAIL_FROM=Tennis <tennis@example.com>
 ```
 
+## Backup off the server
+
+The daily backup lives on the same machine as the app. To keep a copy somewhere else, set a target in `tennis.env`.
+Off unless `BACKUP_TARGET` is set. One target at a time.
+
+Each day the app makes **one encrypted file**, `tennis-YYYYMMDD.tar.gz.age`, holding the database, `vapid.pem` and `secret.key`,
+and puts it on the target. The newest `BACKUP_REMOTE_KEEP` files are kept there (default 30); other files in the folder are left alone.
+If a copy fails, it tries again every 15 minutes. `/admin` shows when the last copy worked, the last problem, and has a **Copy now** button.
+
+| Key | Meaning |
+|---|---|
+| `BACKUP_TARGET` | `sftp`, `s3` or `webdav`. Empty = off |
+| `BACKUP_PASSWORD` | encrypts every file. **Also keep it somewhere other than this server** (a password manager): without it the copies cannot be opened |
+| `BACKUP_REMOTE_KEEP` | number of daily copies to keep on the target (default 30) |
+
+Only the lines for your target are needed:
+
+| Target | Keys |
+|---|---|
+| SFTP (your own server) | `SFTP_HOST` (`host` or `host:port`), `SFTP_USER`, `SFTP_PATH` (folder, made if missing), and `SFTP_KEY` (a private key file, e.g. `/data/backup_key`; `SFTP_PASS` then is its passphrase, if any) **or** `SFTP_PASS` (login password). The server's host key is remembered on first contact in `data/known_hosts`; if it changes later, the copy stops with a message (delete the file if the server was reinstalled). |
+| S3 (Backblaze B2, Wasabi, MinIO, AWS …) | `S3_ENDPOINT` (e.g. `https://s3.eu-central-003.backblazeb2.com`), `S3_BUCKET`, `S3_KEY_ID`, `S3_KEY`, and optionally `S3_PATH` (folder in the bucket) |
+| WebDAV (Nextcloud …) | `WEBDAV_URL` (the folder, which must exist; `https://` only), `WEBDAV_USER`, `WEBDAV_PASS` |
+
+An example for Backblaze B2 is in `tennis.env.example`. After editing `tennis.env`: `podman-compose -f tennis-compose.yaml up -d --force-recreate`.
+
+### Restore from the target
+
+1. Download the file you want (the newest, or an older day) from the target.
+2. Stop the app: `podman-compose -f tennis-compose.yaml down`.
+3. Run the restore, with the file in the current folder:
+
+```bash
+podman run --rm -it --userns keep-id \
+  -v /opt/container-data/tennis/data:/data -v "$PWD":/in:ro \
+  ghcr.io/lyzio/tennistracker:latest python restore.py /in/tennis-20261202.tar.gz.age
+```
+
+It asks for the backup password and puts `tennis.db`, `vapid.pem` and `secret.key` in the data folder. Files that were there are kept
+as `*.before-restore`. Start the app again. Everybody stays logged in, because `secret.key` is restored too.
+
+After a **break-in**, add `--new-secret` (`... python restore.py --new-secret /in/<file>`): the login key is not restored, a new one
+is made, and everybody has to log in again (PINs are not affected). Change `ADMIN_PASSWORD` too.
+
+Without the app, any computer with the free [age](https://age-encryption.org) tool can open a file:
+`age -d -o backup.tar.gz tennis-20261202.tar.gz.age` (asks for the password), then `tar xzf backup.tar.gz`.
+
 ## Upgrading from the shared PIN
 
 1. Back up the data folder.
@@ -119,6 +168,7 @@ MAIL_FROM=Tennis <tennis@example.com>
 * Backups: a copy of the database is made every day in `/opt/container-data/tennis/data/backups/`. The last 14 days are kept
   (`BACKUP_DAYS=30` in `tennis.env` changes that). Restore: stop the container, copy a `tennis-YYYYMMDD.db` over
   `data/tennis.db` (remove `tennis.db-wal` and `tennis.db-shm` next to it), `sudo chown 1000:1000` it, start again.
+  A copy on another machine: see **Backup off the server** above.
 * Mails after a match: the result goes out about 10 minutes after the last point (so Undo still works), once. Results entered
   before this version are never mailed. The match page has "Send the result mail now".
 * Player login stays 90 days, admin 12 hours. Wrong guesses are limited: 5 per 15 minutes and 20 per day per player.

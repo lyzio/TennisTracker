@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>Året i tennis{{ ' ' ~ year if year }}</h1>
+{% if not years %}<p class="muted">The year in review appears after the first finished match.</p>
+{% else %}
+<form method="get" class="row">
+  <select name="p" aria-label="Player">
+    {% if pid is none %}<option value="">Choose a player</option>{% endif %}
+    {% for id, name in names.items() %}<option value="{{ id }}" {{ 'selected' if id == pid }}>{{ name }}</option>{% endfor %}
+  </select>
+  <select name="year" aria-label="Year">{% for y in years %}<option value="{{ y }}" {{ 'selected' if y == year }}>{{ y }}</option>{% endfor %}</select>
+  <button class="primary">Show</button>
+</form>
+{% if r is none %}<p class="muted">Choose a player.</p>
+{% elif not r.p %}<p class="muted">{{ names[pid] }} has no finished matches in {{ year }}.</p>
+{% else %}
+<h2>{{ names[pid] }}</h2>
+<div class="scroll"><table>
+  <tr><td class="muted">Matches played</td><td class="big">{{ r.p }}</td></tr>
+  <tr><td class="muted">Won – lost</td><td class="big">{{ r.w }} – {{ r.l }} <small>({{ r.pct }}%)</small></td></tr>
+  <tr><td class="muted">Longest win streak</td><td class="big">{{ r.best }}</td></tr>
+  {% if r.opponent %}<tr><td class="muted">Most played opponent</td><td class="big">{{ r.opponent.name }} <small>({{ r.opponent.p }} matches, {{ r.opponent.w }} – {{ r.opponent.l }})</small></td></tr>{% endif %}
+  {% if r.timed %}
+  <tr><td class="muted">Time on court</td><td class="big">{{ clock(r.seconds) }} <small>({{ r.timed }} matches scored live)</small></td></tr>
+  <tr><td class="muted">Longest match</td><td class="big"><a href="{{ url_for('match', mid=r.longest[1].id) }}">{{ clock(r.longest[0]) }}</a></td></tr>
+  {% endif %}
+</table></div>
+<h2>Win % per surface</h2>
+<div class="scroll"><table>
+  <tr><th>Surface</th><th>Matches</th><th>W-L</th><th>Win %</th></tr>
+  {% for s in r.surfaces %}<tr><td class="name">{{ SURFACES[s.surface] }}</td><td>{{ s.p }}</td><td>{{ s.w }}-{{ s.l }}</td><td>{{ s.pct }}%{% if s.p < 3 %} <small class="muted">few</small>{% endif %}</td></tr>{% endfor %}
+</table></div>
+<p class="muted">Set the surface on a match page to see it here.</p>
+{% endif %}
+{% endif %}
+{% endblock %}

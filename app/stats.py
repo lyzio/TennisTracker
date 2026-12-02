@@ -135,3 +135,134 @@ def rackets(gear, matches):
     out = [dict(finish(rows[g["id"]]), **{k: g[k] for k in ("id", "name", "details", "strung", "retired", "owner")})
            for g in gear]
     return sorted(out, key=lambda r: (-r["p"], r["owner"].lower(), r["name"].lower()))
+
+
+# ---------- playing time ----------
+MAX_MATCH = 8 * 3600           # longer than this means someone forgot to finish; not counted
+
+
+def point_times(m):
+    """Seconds (epoch) of every scored event of a live-scored match, or None unless there is one per event."""
+    raw, events = m.get("pt_times", ""), m.get("events", "")
+    if not raw or len(raw.split(",")) != len(events):
+        return None
+    try:
+        return [int(x) for x in raw.split(",")]
+    except ValueError:
+        return None
+
+
+def match_seconds(m):
+    """First point to last point of a finished, live-scored match."""
+    t = point_times(m)
+    if m.get("winner") is None or not t or len(t) < 2:
+        return None
+    secs = t[-1] - t[0]
+    return secs if 0 < secs <= MAX_MATCH else None
+
+
+def longest_game(m):
+    """(seconds, label) of the game that took longest, from its first to its last point. None if unknown.
+    Games given as one tap (A/B) have no length."""
+    t = point_times(m)
+    if not t or m.get("winner") is None:
+        return None
+    fmt = {k: m[k] for k in ("best_of", "games", "noad", "mtb")}
+    best = None
+    for sp in scoring.replay(m["events"], fmt, m["first_server"])["spans"]:
+        if sp["first"] >= sp["last"] or set(m["events"][sp["first"]:sp["last"] + 1]) - {"a", "b"}:
+            continue
+        secs = t[sp["last"]] - t[sp["first"]]
+        if 0 < secs <= MAX_MATCH and (best is None or secs > best[0]):
+            label = ("match tie-break" if sp["mtb"] else "tie-break") if sp["tb"] else f"game {sp['game']}"
+            best = (secs, f"set {sp['set']}, {label}")
+    return best
+
+
+def clock(seconds):
+    """1 h 05 min, 42 min, 8 min 30 s."""
+    mins, secs = divmod(int(seconds), 60)
+    if mins >= 60:
+        return f"{mins // 60} h {mins % 60:02d} min"
+    return f"{mins} min {secs:02d} s" if mins < 10 else f"{mins} min"
+
+
+# ---------- Elo ----------
+ELO_START, ELO_K = 1000, 32
+
+
+def elo(matches):
+    """Rating per player from finished matches, oldest first. Everybody starts at 1000; the winner
+    takes up to 32 points from the loser, more for beating a stronger player."""
+    table = {}
+    for m in matches:
+        a = table.setdefault(m["p1"], {"rating": float(ELO_START), "n": 0})
+        b = table.setdefault(m["p2"], {"rating": float(ELO_START), "n": 0})
+        expected = 1 / (1 + 10 ** ((b["rating"] - a["rating"]) / 400))
+        got = 1.0 if m["winner"] == 0 else 0.0
+        a["rating"] += ELO_K * (got - expected)
+        b["rating"] -= ELO_K * (got - expected)
+        a["n"] += 1
+        b["n"] += 1
+    return table
+
+
+# ---------- milestones ----------
+def ordinal(n):
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+def milestones(m, everything):
+    """Sentences about a finished match: every 5th/10th meeting, a first win over the other player,
+    the longest match of the pair. `everything`: all finished matches, oldest first (as `finished()`)."""
+    key = (m["played"], m["id"])
+    pair = {m["p1"], m["p2"]}
+    meetings = [x for x in everything if {x["p1"], x["p2"]} == pair and (x["played"], x["id"]) <= key]
+    n = len(meetings)
+    a, b = m["names"]
+    out = []
+    if n == 5 or (n >= 10 and n % 10 == 0):
+        out.append(f"{ordinal(n)} meeting between {a} and {b}.")
+    won, lost = (m["p1"], m["p2"]) if m["winner"] == 0 else (m["p2"], m["p1"])
+    if n >= 2 and not any((x["p1"], x["p2"])[x["winner"]] == won for x in meetings[:-1]):
+        out.append(f"{m['names'][m['winner']]}'s first win over {m['names'][1 - m['winner']]}, in {n} matches.")
+    timed = [(match_seconds(x), x["id"]) for x in meetings]
+    mine = match_seconds(m)
+    others = [s for s, i in timed if s and i != m["id"]]
+    if mine and others and mine > max(others):
+        out.append(f"Longest match between {a} and {b} so far: {clock(mine)}.")
+    return out
+
+
+# ---------- the year ----------
+def year_review(pid, year, matches):
+    """Numbers for one player in one year (a string like '2026'). matches: all finished, oldest first."""
+    mine = [m for m in matches if pid in (m["p1"], m["p2"]) and m["played"][:4] == year]
+    row = {"p": len(mine), "w": 0, "l": 0, "best": 0, "opponent": None, "surfaces": [], "seconds": 0,
+           "longest": None, "timed": 0}
+    run, vs, by = 0, {}, {}
+    for m in mine:
+        side = 0 if m["p1"] == pid else 1
+        won = m["winner"] == side
+        row["w" if won else "l"] += 1
+        run = run + 1 if won else 0
+        row["best"] = max(row["best"], run)
+        other = m["p2"] if side == 0 else m["p1"]
+        v = vs.setdefault(other, [0, 0, m["names"][1 - side]])
+        v[0 if won else 1] += 1
+        s = by.setdefault(m["surface"], [0, 0])
+        s[0 if won else 1] += 1
+        secs = match_seconds(m)
+        if secs:
+            row["seconds"] += secs
+            row["timed"] += 1
+            if not row["longest"] or secs > row["longest"][0]:
+                row["longest"] = (secs, m)
+    row["pct"] = round(100 * row["w"] / row["p"]) if row["p"] else 0
+    if vs:
+        w, l, name = max(vs.values(), key=lambda v: (v[0] + v[1], v[0], v[2].lower()))
+        row["opponent"] = {"name": name, "p": w + l, "w": w, "l": l}
+    order = ["clay", "hard", "indoor", "grass", "other", ""]
+    row["surfaces"] = [{"surface": k, "p": sum(by[k]), "w": by[k][0], "l": by[k][1],
+                        "pct": round(100 * by[k][0] / sum(by[k]))} for k in order if k in by]
+    return row

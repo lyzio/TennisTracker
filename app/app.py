@@ -16,6 +16,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 import scoring
 import auth
 import mail
+import offsite
 import push
 import stats
 
@@ -120,7 +121,8 @@ ADDED = {
                 "paid_by": "INTEGER", "settled": "INTEGER NOT NULL DEFAULT 0",
                 "duration": "INTEGER NOT NULL DEFAULT 90",
                 "paid1": "INTEGER NOT NULL DEFAULT 0", "paid2": "INTEGER NOT NULL DEFAULT 0",
-                "surface": "TEXT NOT NULL DEFAULT ''", "kind": "TEXT NOT NULL DEFAULT ''"},
+                "surface": "TEXT NOT NULL DEFAULT ''", "kind": "TEXT NOT NULL DEFAULT ''",
+                "pt_times": "TEXT NOT NULL DEFAULT ''"},
     "players": {"email": "TEXT NOT NULL DEFAULT ''", "pin_hash": "TEXT NOT NULL DEFAULT ''",
                 "session_key": "TEXT NOT NULL DEFAULT ''", "token_hash": "TEXT NOT NULL DEFAULT ''",
                 "token_expires": "REAL NOT NULL DEFAULT 0",
@@ -368,6 +370,10 @@ def nice_date(iso):
     return f"{d:%A} {d.day} {d:%B %Y}"
 
 
+def when_text(ts):
+    return dt.datetime.fromtimestamp(ts, mail.TZ).strftime("%Y-%m-%d %H:%M") if ts else "never"
+
+
 # ---------- PIN links ----------
 def make_pin_link(pid, hours, base):
     token = secrets.token_urlsafe(32)
@@ -531,7 +537,8 @@ def admin():
             return redirect(url_for("admin"))
     used = {r[0] for r in db().execute("SELECT p1 FROM matches UNION SELECT p2 FROM matches")}
     rows = sorted(db().execute("SELECT * FROM players").fetchall(), key=lambda r: display(r).casefold())
-    return render_template("admin.html", players=rows, used=used, link=link)
+    return render_template("admin.html", players=rows, used=used, link=link, offsite=offsite.status(DATA_DIR),
+                           when_text=when_text)
 
 
 def admin_action(f):
@@ -548,6 +555,10 @@ def admin_action(f):
             flash("Could not send. " + " ".join(errors) if failed else "Test mail accepted by the mail server.")
         else:
             flash("Check the address and the mail settings.")
+        return None
+    if action == "offsite":
+        backup()
+        flash(offsite.run(DATA_DIR, backup_file(), force=True))
         return None
     pid = int(f["id"]) if f.get("id", "").isdigit() else None
     p = db().execute("SELECT * FROM players WHERE id=?", (pid,)).fetchone()
@@ -858,9 +869,15 @@ def match(mid):
     for pid in (m["p1"], m["p2"]):
         gear[pid] = db().execute("SELECT * FROM equipment WHERE player_id=? ORDER BY retired, name", (pid,)).fetchall()
     names = {r["id"]: r["name"] for rows in gear.values() for r in rows}
+    timing, miles = None, []
+    if m["winner"] is not None:
+        miles = stats.milestones(m, finished())
+        secs, game = stats.match_seconds(m), stats.longest_game(m)
+        if secs:
+            timing = {"total": stats.clock(secs), "game": (stats.clock(game[0]), game[1]) if game else None}
     return render_template("match.html", m=m, st=state, short=short_names(m["names"]), links=links,
                            max_links=MAX_LINKS, invites=invites, planner=planner, rematch=rematch,
-                           gear=gear, racket_names=names, owes=cost_line(m))
+                           gear=gear, racket_names=names, owes=cost_line(m), timing=timing, milestones=miles)
 
 
 def cost_line(m):
@@ -1035,6 +1052,20 @@ def links(mid):
     return redirect(url_for("match", mid=mid))
 
 
+def point_times(m, new_events):
+    """The time of every scored event, kept next to `events` (undo takes the last one away). Matches
+    that were already running when this was added stay without times instead of getting wrong ones."""
+    times = m["pt_times"].split(",") if m["pt_times"] else []
+    old = len(m["events"])
+    if len(times) != old:
+        return m["pt_times"]
+    if len(new_events) > old:
+        times.append(str(int(time.time())))
+    elif len(new_events) < old:
+        times = times[:len(new_events)]
+    return ",".join(times)
+
+
 @app.post("/match/<int:mid>/score")
 def score(mid):
     with db():
@@ -1055,8 +1086,9 @@ def score(mid):
             return redirect(url_for("match", mid=mid))
         st = scoring.replay(events, fmt_of(m), m["first_server"])
         finished_at = 0 if st["winner"] is None else (m["finished_at"] if m["winner"] is not None else time.time())
-        db().execute("UPDATE matches SET events=?, sets=?, winner=?, finished_at=? WHERE id=?",
-                     (st["events"], json.dumps(st["sets"]), st["winner"], finished_at, mid))
+        db().execute("UPDATE matches SET events=?, sets=?, winner=?, finished_at=?, pt_times=? WHERE id=?",
+                     (st["events"], json.dumps(st["sets"]), st["winner"], finished_at,
+                      point_times(m, st["events"]), mid))
     return redirect(url_for("match", mid=mid))
 
 
@@ -1074,7 +1106,7 @@ def edit_match(mid):
             with db():
                 # Old results keep finished_at = 0, so correcting one never sends a result mail by itself.
                 finished_at = m["finished_at"] if m["winner"] is not None else time.time()
-                db().execute("UPDATE matches SET sets=?, winner=?, played=?, note=?, live=0, planned=0, events='',"
+                db().execute("UPDATE matches SET sets=?, winner=?, played=?, note=?, live=0, planned=0, events='', pt_times='',"
                              " finished_at=? WHERE id=?",
                              (json.dumps(sets), winner, played, request.form.get("note", "").strip()[:200],
                               finished_at, mid))
@@ -1261,6 +1293,11 @@ def stats_page():
     ms = [m for m in everything if (not year or m["played"][:4] == year) and (not surface or m["surface"] == surface)
           and (not kind or m["kind"] == kind)]
     table = stats.leaderboard(names, ms)
+    # Elo counts every finished match up to the end of the chosen season, whatever the other filters say.
+    ratings = stats.elo([m for m in everything if not year or m["played"][:4] <= year])
+    for r in table:
+        r["elo"], r["elo_n"] = round(ratings[r["id"]]["rating"]), ratings[r["id"]]["n"]
+    longest = sorted(((stats.match_seconds(m), m) for m in ms if stats.match_seconds(m)), key=lambda x: -x[0])[:5]
     ids = [r["id"] for r in table]
     a = request.args.get("a", type=int)
     b = request.args.get("b", type=int)
@@ -1275,7 +1312,21 @@ def stats_page():
     racket_rows = [r for r in stats.rackets(gear, ms) if r["p"]]
     return render_template("stats.html", table=table, ids=ids, names=names, grid=stats.matrix(ids, ms),
                            h2h=h2h, a=a, b=b, years=years, year=year, surface=surface, kind=kind,
-                           rackets=racket_rows, courts=court_rows(ms))
+                           rackets=racket_rows, courts=court_rows(ms), clock=stats.clock, longest=longest)
+
+
+@app.route("/year")
+def year_page():
+    """Året i tennis: one player's year."""
+    names, everything = players(), finished()
+    years = sorted({m["played"][:4] for m in everything}, reverse=True)
+    year = request.args.get("year", "")
+    year = year if year in years else (years[0] if years else "")
+    pid = request.args.get("p", type=int)
+    if pid not in names:
+        pid = g.player["id"] if g.player is not None and g.player["id"] in names else None
+    review = stats.year_review(pid, year, everything) if pid and year else None
+    return render_template("year.html", names=names, years=years, year=year, pid=pid, r=review, clock=stats.clock)
 
 
 def court_rows(ms):
@@ -1383,7 +1434,7 @@ def plan_link(mid):
     return f"{mail.PUBLIC_URL}/next/{mid}"
 
 
-def result_mail(m, rec, planner, ra, rb):
+def result_mail(m, rec, planner, ra, rb, miles=()):
     mine = 0 if rec["id"] == m["p1"] else 1
     winner = m["names"][m["winner"]]
     headline = "You won!" if m["winner"] == mine else f"{winner} won"
@@ -1391,6 +1442,11 @@ def result_mail(m, rec, planner, ra, rb):
              f"Head-to-head: {m['names'][0]} {ra['w']} - {rb['w']} {m['names'][1]}"]
     details = [("Score", m["score"]), ("Date", nice_date(m["played"])),
                ("Head-to-head", f"{m['names'][0]} {ra['w']} – {rb['w']} {m['names'][1]}")]
+    secs = stats.match_seconds(m)
+    if secs:
+        details.append(("Time played", stats.clock(secs)))
+        lines.append(f"Time played: {stats.clock(secs)}")
+    lines += [""] + list(miles) if miles else []
     button = None
     if planner is not None:
         who = m["names"][planner]
@@ -1402,7 +1458,7 @@ def result_mail(m, rec, planner, ra, rb):
             lines += ["", f"{who} books the next game."]
     return mail.message(rec["email"], f"Result: {m['names'][0]} - {m['names'][1]}, {m['score']}",
                         "\n".join(lines) + "\n",
-                        html=designed(title=headline, intro=[f"Hi {display(rec)}, here is the result."],
+                        html=designed(title=headline, intro=[f"Hi {display(rec)}, here is the result.", *miles],
                                       players=m["names"], details=details, button=button))
 
 
@@ -1414,7 +1470,9 @@ def send_result(mid):
     if not claimed:
         return None
     m = get_match(mid)
-    ra, rb, _ = stats.head_to_head(m["p1"], m["p2"], finished())
+    everything = finished()
+    ra, rb, _ = stats.head_to_head(m["p1"], m["p2"], everything)
+    miles = stats.milestones(m, everything)
     planner = next_planner(m)
     got = set()
     for pid in (m["p1"], m["p2"]):
@@ -1425,7 +1483,7 @@ def send_result(mid):
         got |= notify([pid], "result", f"Result: {m['names'][0]} - {m['names'][1]}", text, f"/match/{mid}")
     recipients = [r for r in db().execute("SELECT * FROM players WHERE id IN (?,?) AND email<>''",
                                           (m["p1"], m["p2"])).fetchall() if not skip_mail(r, got)]
-    failed = mail.send([result_mail(m, r, planner, ra, rb) for r in recipients]) \
+    failed = mail.send([result_mail(m, r, planner, ra, rb, miles) for r in recipients]) \
         if recipients and mail.enabled() else []
     with db():
         if recipients and mail.enabled() and len(failed) == len(recipients) and not got:
@@ -1941,11 +1999,44 @@ def backup(now=None):
             os.remove(os.path.join(folder, name))
 
 
+def backup_file(now=None):
+    now = now or dt.datetime.now()
+    return os.path.join(DATA_DIR, "backups", f"tennis-{now:%Y%m%d}.db")
+
+
+copier = None
+
+
+def offsite_tick():
+    """Copy today's backup to the other machine, in a thread of its own so that a slow server never
+    holds up the mail and notification jobs. offsite.run does nothing if today's copy is already there."""
+    global copier
+    try:
+        if offsite.settings() is None:
+            return
+    except offsite.Problem:
+        return                                          # /admin shows what is wrong
+    if (copier and copier.is_alive()) or not os.path.exists(backup_file()):
+        return
+
+    def work():
+        try:
+            said = offsite.run(DATA_DIR, backup_file())
+        except Exception as e:
+            said = f"failed: {e!r}"
+        if said:
+            print("off site backup:", said, flush=True)
+
+    copier = threading.Thread(target=work, daemon=True, name="offsite")
+    copier.start()
+
+
 def tick(now=None):
     """Everything that happens on its own. Safe to call often; each job marks itself done."""
     now = now or time.time()
     with app.app_context():
         backup()
+        offsite_tick()
         if not (mail.enabled() or push.enabled(mail.PUBLIC_URL)):
             return
         for r in db().execute("SELECT id FROM matches WHERE winner IS NOT NULL AND finished_at>0 AND result_sent=0 AND finished_at<=?",

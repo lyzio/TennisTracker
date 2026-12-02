@@ -54,12 +54,22 @@
 
 <h2>Standings{{ ' ' ~ year if year else ' (all seasons)' }}</h2>
 <div class="scroll"><table>
-  <tr><th>Player</th><th>W-L</th><th>Win %</th><th>Sets</th><th>Games</th><th>Tie-br.</th><th>Streak</th><th>Last 5</th></tr>
+  <tr><th>Player</th><th>W-L</th><th>Win %</th><th title="Elo rating">Elo</th><th>Sets</th><th>Games</th><th>Tie-br.</th><th>Streak</th><th>Last 5</th></tr>
   {% for r in table %}
-  <tr><td class="name">{{ r.name }}</td><td>{{ r.w }}-{{ r.l }}</td><td>{{ r.pct }}</td><td>{{ r.sw }}-{{ r.sl }}</td>
+  <tr><td class="name">{{ r.name }}</td><td>{{ r.w }}-{{ r.l }}</td><td>{{ r.pct }}</td><td>{{ r.elo }}</td><td>{{ r.sw }}-{{ r.sl }}</td>
       <td>{{ r.gw }}-{{ r.gl }}</td><td>{{ r.tbw }}-{{ r.tbl }}</td><td>{{ r.streak }}</td><td>{{ r.last5|join(' ') }}</td></tr>
   {% endfor %}
 </table></div>
+<p class="muted">Elo: everybody starts at 1000. After each match the winner takes points from the loser, up to 32, more for beating a stronger player. It counts every finished match{{ ' up to the end of ' ~ year if year }}, whatever the filters say, so it stays fair when players have met a different number of times. Matches counted: {% for r in table %}{{ r.name }} {{ r.elo_n }}{{ ', ' if not loop.last }}{% endfor %}.</p>
+{% if longest %}
+<h2>Longest matches</h2>
+<div class="scroll"><table>
+  <tr><th>Time</th><th>Match</th><th>Score</th><th>Date</th></tr>
+  {% for secs, m in longest %}<tr><td>{{ clock(secs) }}</td><td class="name"><a href="{{ url_for('match', mid=m.id) }}">{{ m.names[0] }} – {{ m.names[1] }}</a></td><td>{{ m.score }}</td><td>{{ m.played }}</td></tr>{% endfor %}
+</table></div>
+<p class="muted">From the first to the last point, in matches scored point by point.</p>
+{% endif %}
+<p><a href="{{ url_for('year_page', year=year) if year else url_for('year_page') }}">Året i tennis: a player's year</a></p>
 
 {% if rackets %}
 <h2>Rackets</h2>

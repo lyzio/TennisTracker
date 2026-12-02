@@ -828,6 +828,210 @@ class Web(unittest.TestCase):
             self.assertEqual(r.status_code, 200, url)
             r.close()
 
+    # ---------- version 0.9: playing time, Elo, milestones, the year ----------
+    def score_points(self, client, mid, events, step=10):
+        """Tap one point at a time, `step` seconds apart, on a clock that only moves when we say."""
+        for ch in events:
+            n = len(q("select events from matches where id=?", mid)[0][0])
+            self.clock += step
+            self.post(client, f"/match/{mid}/score", n=str(n), ev=ch)
+
+    def live_match(self, client, a, b, played=None):
+        _, mid = self.new(client, a, b, action="live", best_of="1", games="6", **({"played": played} if played else {}))
+        return mid
+
+    def with_clock(self):
+        self.clock = 1_800_000_000.0
+        patcher = mock.patch.object(web.time, "time", lambda: self.clock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_playing_time_and_longest_game(self):
+        self.with_clock()
+        ake = self.login("Åke")
+        mid = self.live_match(ake, "Åke", "Bo")
+        # five quick games to love and a game with deuce in the middle (set 1, game 3)
+        self.score_points(ake, mid, "aaaa" * 2 + "abababaa" + "aaaa" * 3)
+        events, times, winner = q("select events, pt_times, winner from matches where id=?", mid)[0]
+        self.assertEqual(winner, 0)
+        self.assertEqual(len(times.split(",")), len(events))
+        page = ake.get(f"/match/{mid}").text
+        self.assertIn("Played for 4 min 30 s", page)            # 28 points, first to last = 27 x 10 s
+        self.assertIn("longest game 1 min 10 s (set 1, game 3)", page)
+
+    def test_undo_takes_the_time_away_too(self):
+        self.with_clock()
+        ake = self.login("Åke")
+        mid = self.live_match(ake, "Åke", "Bo")
+        self.score_points(ake, mid, "aab")
+        n = len(q("select events from matches where id=?", mid)[0][0])
+        self.post(ake, f"/match/{mid}/score", n=str(n), ev="undo")
+        events, times = q("select events, pt_times from matches where id=?", mid)[0]
+        self.assertEqual((events, len(times.split(","))), ("aa", 2))
+
+    def test_a_match_already_running_gets_no_made_up_times(self):
+        self.with_clock()
+        ake = self.login("Åke")
+        mid = self.live_match(ake, "Åke", "Bo")
+        self.score_points(ake, mid, "aaa")
+        q("update matches set pt_times='' where id=?", mid)             # as if started before this version
+        self.score_points(ake, mid, "a" + "aaaa" * 5)
+        self.assertEqual(q("select pt_times from matches where id=?", mid), [("",)])
+        page = ake.get(f"/match/{mid}").text
+        self.assertNotIn("Played for", page)
+
+    def test_typed_result_has_no_time(self):
+        ake = self.login("Åke")
+        _, mid = self.finish_match(ake, "Åke", "Bo")
+        self.assertEqual(q("select pt_times from matches where id=?", mid), [("",)])
+        self.assertNotIn("Played for", ake.get(f"/match/{mid}").text)
+
+    def test_elo_in_standings(self):
+        ake = self.login("Åke")
+        self.finish_match(ake, "Åke", "Bo")
+        text = ake.get("/stats").text
+        self.assertIn("Elo", text)
+        self.assertIn("1016", text)
+        self.assertIn("984", text)
+        self.assertIn("Matches counted: Åke 1, Bo 1", text)
+
+    def test_first_win_milestone_on_page_and_in_mail(self):
+        ake = self.login("Åke")
+        self.finish_match(ake, "Bo", "Åke")                              # Bo wins the first meeting
+        _, second = self.finish_match(ake, "Åke", "Bo")                  # Åke's first win over Bo
+        self.assertIn("Åke&#39;s first win over Bo, in 2 matches.", ake.get(f"/match/{second}").text)
+        web.tick(time.time() + 700)
+        bodies = [m.get_body(("plain",)).get_content() for m in self.sent]
+        self.assertTrue(any("Åke's first win over Bo, in 2 matches." in b for b in bodies))
+
+    def test_year_page(self):
+        ake = self.login("Åke")
+        self.assertIn("appears after the first finished match", ake.get("/year").text)
+        _, mid = self.finish_match(ake, "Åke", "Bo")
+        self.post(ake, f"/match/{mid}/kind", surface="clay")
+        year = str(dt.date.today().year)
+        page = ake.get("/year").text                                        # logged in as Åke: his year
+        self.assertIn(f"Året i tennis {year}", page)
+        self.assertIn("Matches played", page)
+        self.assertIn("Longest win streak", page)
+        self.assertIn("Bo <small>(1 matches, 1 – 0)", page.replace("\n", " ").replace("  ", " "))
+        self.assertIn("Clay", page)
+        self.assertIn("Choose a player", self.admin.get("/year").text)       # the admin is not a player
+        self.assertIn("Bo", self.admin.get(f"/year?p={self.ids['Bo']}&year={year}").text)
+        self.assertIn("no finished matches in", ake.get(f"/year?p={self.ids['Cia']}").text)
+
+    # ---------- version 0.9: backup off the server in /admin ----------
+    def test_admin_shows_backup_off_and_on(self):
+        self.assertIn("Not turned on", self.admin.get("/admin").text)
+        env = {"BACKUP_TARGET": "webdav", "BACKUP_PASSWORD": "pw", "WEBDAV_URL": "https://dav.test/x",
+               "WEBDAV_USER": "u", "WEBDAV_PASS": "p"}
+        with mock.patch.dict(os.environ, env):
+            self.assertIn("WEBDAV", self.admin.get("/admin").text)
+            self.assertIn("never", self.admin.get("/admin").text)
+        with mock.patch.dict(os.environ, {"BACKUP_TARGET": "ftp"}):
+            self.assertIn("sftp, s3 or webdav", self.admin.get("/admin").text)
+
+    def test_copy_now_puts_an_encrypted_file_on_the_target(self):
+        stored = {}
+
+        class Target:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                pass
+
+            def put(self, name, data):
+                stored[name] = data
+
+            def names(self):
+                return list(stored)
+
+            def remove(self, name):
+                stored.pop(name)
+
+        env = {"BACKUP_TARGET": "webdav", "BACKUP_PASSWORD": "pw", "WEBDAV_URL": "https://dav.test/x",
+               "WEBDAV_USER": "u", "WEBDAV_PASS": "p"}
+        with mock.patch.dict(os.environ, env), mock.patch.object(web.offsite, "connect", lambda cfg, d: Target()):
+            page = self.post(self.admin, "/admin", action="offsite").text
+            self.assertIn("Copied tennis-", page)
+            self.assertEqual(len(stored), 1)
+            blob = next(iter(stored.values()))
+            self.assertTrue(blob.startswith(b"age-encryption.org/v1"))
+            files = web.offsite.unpack(web.offsite.decrypt(blob, "pw"))
+            self.assertTrue(files["tennis.db"].startswith(b"SQLite format 3"))
+            self.assertIn("secret.key", files)
+            self.assertNotIn("never", self.admin.get("/admin").text.split("Last copy that worked:")[1][:40])
+            # the background job only copies once a day, in a thread of its own
+            web.offsite.write_state(web.DATA_DIR, error="", ok=0, name="")
+            web.offsite_tick()
+            web.copier.join(30)
+            self.assertEqual(len(stored), 1)                  # same day's file, replaced
+        # a plain user cannot press the button
+        self.assertEqual(self.login("Åke").post("/admin", data={"action": "offsite"}).status_code, 302)
+
+
+
+def fm(i, p1, p2, winner, day="2026-06-01", names=("A", "B"), surface="", seconds=None):
+    """A finished match as the stats functions see it."""
+    events, times = ("", "")
+    if seconds:
+        events = "a" * 30
+        times = ",".join(str(1000 + round(seconds * k / 29)) for k in range(30))
+    return {"id": i, "p1": p1, "p2": p2, "winner": winner, "played": day, "names": list(names), "surface": surface,
+            "events": events, "pt_times": times, "best_of": 3, "games": 6, "noad": 0, "mtb": 0, "first_server": 0}
+
+
+class StatsMath(unittest.TestCase):
+    def test_elo(self):
+        import stats
+        r = stats.elo([fm(1, 1, 2, 0)])
+        self.assertEqual((round(r[1]["rating"]), round(r[2]["rating"]), r[1]["n"]), (1016, 984, 1))
+        # beating a stronger player is worth more than beating a weaker one
+        after = stats.elo([fm(1, 1, 2, 0), fm(2, 2, 1, 1)])
+        self.assertEqual(round(after[1]["rating"] + after[2]["rating"]), 2000)
+        self.assertGreater(after[1]["rating"] - 1000, 0)
+        first = stats.elo([fm(1, 1, 2, 0), fm(2, 2, 3, 0)])        # B (984) beats newcomer C (1000)
+        self.assertEqual((round(first[2]["rating"]), round(first[3]["rating"])), (1001, 983))
+
+    def test_clock(self):
+        import stats
+        self.assertEqual([stats.clock(s) for s in (45, 90, 600, 3900)], ["0 min 45 s", "1 min 30 s", "10 min", "1 h 05 min"])
+
+    def test_milestones(self):
+        import stats
+        ms = [fm(i, 1, 2, 0, day=f"2026-06-{i:02d}") for i in range(1, 6)]
+        self.assertIn("5th meeting between A and B.", stats.milestones(ms[4], ms))
+        self.assertEqual(stats.milestones(ms[3], ms), [])
+        ten = [fm(i, 1, 2, 0, day=f"2026-06-{i:02d}") for i in range(1, 11)]
+        self.assertIn("10th meeting between A and B.", stats.milestones(ten[9], ten))
+        # B's first win comes after four losses
+        run = ms[:4] + [fm(5, 1, 2, 1, day="2026-06-05")]
+        self.assertIn("B's first win over A, in 5 matches.", stats.milestones(run[4], run))
+        self.assertFalse(any("first win" in t for t in stats.milestones(run[0], run)))   # nothing to compare with
+        # a later match never changes what was said about an earlier one
+        self.assertEqual(stats.milestones(ms[3], ms + [fm(6, 1, 2, 0, day="2026-06-06")]), [])
+
+    def test_longest_match_of_the_pair(self):
+        import stats
+        a, b, c = fm(1, 1, 2, 0, day="2026-06-01", seconds=3000), fm(2, 1, 2, 0, day="2026-06-02", seconds=5400), \
+            fm(3, 1, 2, 1, day="2026-06-03", seconds=4000)
+        self.assertEqual(stats.milestones(a, [a]), [])                       # nothing to beat
+        self.assertIn("Longest match between A and B so far: 1 h 30 min.", stats.milestones(b, [a, b]))
+        self.assertFalse(any("Longest" in t for t in stats.milestones(c, [a, b, c])))
+
+    def test_year_review(self):
+        import stats
+        ms = [fm(1, 1, 2, 0, day="2026-03-01", surface="clay"), fm(2, 1, 2, 0, day="2026-04-01", surface="clay"),
+              fm(3, 2, 1, 0, day="2026-05-01", surface="hard", names=("B", "A")),       # A loses
+              fm(4, 1, 3, 0, day="2026-06-01", names=("A", "C")), fm(5, 1, 2, 0, day="2025-06-01", surface="clay")]
+        r = stats.year_review(1, "2026", ms)
+        self.assertEqual((r["p"], r["w"], r["l"], r["pct"], r["best"]), (4, 3, 1, 75, 2))
+        self.assertEqual(r["opponent"], {"name": "B", "p": 3, "w": 2, "l": 1})
+        self.assertEqual([(s["surface"], s["p"], s["w"], s["pct"]) for s in r["surfaces"]],
+                         [("clay", 2, 2, 100), ("hard", 1, 0, 0), ("", 1, 1, 100)])
+        self.assertEqual(stats.year_review(1, "2024", ms)["p"], 0)
+
 
 class PushSending(unittest.TestCase):
     """The real library with real encryption; only the network call is replaced."""

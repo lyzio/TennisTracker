@@ -32,6 +32,7 @@ def replay(events, fmt, first_server=A):
     winner = None
     applied = ""
     log = []                       # (server, point winner, break point for the receiver)
+    spans, start = [], 0           # where each finished game sits in `applied`
 
     for ev in events:
         if winner is not None:
@@ -53,6 +54,9 @@ def replay(events, fmt, first_server=A):
         applied += ev
         if not game_won:
             continue
+        spans.append({"first": start, "last": len(applied) - 1, "set": len(sets) + 1,
+                      "game": sum(games) + 1, "tb": tb, "mtb": mtb})
+        start = len(applied)
 
         done = None
         if mtb:
@@ -128,7 +132,7 @@ def replay(events, fmt, first_server=A):
         "server": serving, "side": side,
         "tiebreak": tb, "match_tiebreak": mtb, "notes": notes, "events": applied,
         "new_server": new_server, "change_ends": change_ends, "status": status, "leader": leader,
-        "point_for": point_for, "log": log,
+        "point_for": point_for, "log": log, "spans": spans,
     }
 
 
