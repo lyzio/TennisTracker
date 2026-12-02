@@ -24,6 +24,9 @@ Flask + SQLite in one container.
 * Head-to-head between any two players, a table and a who-beats-whom grid.
 * Elo rating next to win % in the standings, "Året i tennis" (a player's year: matches, streak, most played opponent, win %
   per surface), and milestones after a match ("10th meeting", "first win over X in 7 matches", "longest match").
+* On a finished match: up to 4 pictures (shrunk in the phone, location and camera data removed on the server, shown only to
+  logged-in players), emoji reactions, short comments (200 characters, 30 per match), and badges (Bagel, Perfect match,
+  Comeback, Marathon, Tie-break, Revenge, On fire). Your badge totals are under Me. "Player of the month" is at /month.
 * Your year in tennis by mail on 28 December (a title such as "Streak Machine", best month, favourite weekday, most uneven
   rivalry, racket of the year, time on court). Each player can switch it off under Me; the admin can send it early from /admin.
 * Playing time: matches scored point by point show how long they took and the longest game; the stats page lists the longest matches.
@@ -121,6 +124,7 @@ If a copy fails, it tries again every 15 minutes. `/admin` shows when the last c
 |---|---|
 | `BACKUP_TARGET` | `sftp`, `s3` or `webdav`. Empty = off |
 | `BACKUP_PASSWORD` | encrypts every file. **Also keep it somewhere other than this server** (a password manager): without it the copies cannot be opened |
+| `BACKUP_PHOTOS` | `1` also puts the match pictures in the encrypted off-site copy (they are read into memory while packing, so keep the total modest). Default: pictures are not copied. |
 | `BACKUP_REMOTE_KEEP` | number of daily copies to keep on the target (default 30) |
 
 Only the lines for your target are needed:

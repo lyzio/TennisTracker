@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>Player of the month</h1>
+{% if not months %}<p class="muted">No finished matches yet.</p>{% else %}
+<form method="get"><label>Month <select name="m" onchange="this.form.submit()">
+  {% for v, t in months %}<option value="{{ v }}" {{ 'selected' if v == ym }}>{{ t }}</option>{% endfor %}
+</select></label><noscript><button>Show</button></noscript></form>
+{% if r.winner %}
+<p class="winner">🏆 {{ r.winner.name }}</p>
+<p class="muted">{{ label }}: {{ r.winner.w }} won, {{ r.winner.l }} lost ({{ r.winner.pct }} %). The most wins counts; ties go to the better win %, then to more matches. Two matches are needed.</p>
+{% else %}<p class="muted">Nobody played two matches in {{ label }}, so there is no player of the month.</p>{% endif %}
+<table><tr><th>Player</th><th>Matches</th><th>Won</th><th>Lost</th><th>Win %</th></tr>
+{% for p in r.table %}<tr><td class="name">{{ p.name }}</td><td>{{ p.p }}</td><td>{{ p.w }}</td><td>{{ p.l }}</td><td>{{ p.pct }}</td></tr>{% endfor %}</table>
+<h2>Rivalries</h2>
+{% if r.rivalry %}<p>Most meetings: <b>{{ r.rivalry.a }}</b> and <b>{{ r.rivalry.b }}</b> played {{ r.rivalry.n }} times ({{ r.rivalry.wa }}–{{ r.rivalry.wb }}).</p>{% endif %}
+{% if r.gap %}<p>Longest since they met: <b>{{ r.gap.a }}</b> and <b>{{ r.gap.b }}</b> had not played for {{ r.gap.days }} days.</p>{% endif %}
+{% endif %}
+<p><a href="{{ url_for('stats_page') }}">Back to statistics</a></p>
+{% endblock %}

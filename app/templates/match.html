@@ -86,6 +86,7 @@
 <p class="winner">{{ m.names[m.winner] }} wins</p>
 {% if timing %}<p class="muted">Played for {{ timing.total }}{% if timing.game %} · longest game {{ timing.game[0] }} ({{ timing.game[1] }}){% endif %}</p>{% endif %}
 {% for t in milestones %}<p class="note">{{ t }}</p>{% endfor %}
+{% for side in (0, 1) %}{% for k in earned[side] %}<p class="badge"><span aria-hidden="true">{{ BADGES[k][0] }}</span> <b>{{ BADGES[k][1] }}</b> · {{ m.names[side] }} <span class="muted">{{ BADGES[k][2] }}</span></p>{% endfor %}{% endfor %}
 <p><a href="{{ url_for('stats_page', a=m.p1, b=m.p2) }}">Head-to-head: {{ m.names[0] }} vs {{ m.names[1] }}</a></p>
 <h2>Next game</h2>
 {% if planner %}<p>{{ planner }} books the next game.</p>{% else %}<p class="muted">Nobody is set to book the next game.</p>{% endif %}
@@ -197,6 +198,38 @@
   <p class="muted">Write what each of you put in. Whoever paid less owes half of the difference, see <a href="{{ url_for('money_page') }}">who owes whom</a> and the totals per year. Leave both empty to remove.</p>
 </form>
 </details>
+{% endif %}
+{% if social %}
+<h2 id="social">Pictures, reactions and comments</h2>
+{% if social.photos %}<div class="photos">
+{% for ph in social.photos %}<form method="post" action="{{ url_for('delete_photo', mid=m.id, pid=ph.id) }}">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <a href="{{ url_for('photo', mid=m.id, pid=ph.id) }}"><img src="{{ url_for('photo', mid=m.id, pid=ph.id) }}" alt="Match picture {{ loop.index }}" loading="lazy"></a>
+  {% if can_edit(m) or (g.player and g.player.id == ph.player_id) %}<button class="link" aria-label="Remove picture {{ loop.index }}">Remove</button>{% endif %}
+</form>{% endfor %}</div>{% endif %}
+{% if can_edit(m) and social.photos|length < max_photos %}
+<form method="post" action="{{ url_for('add_photo', mid=m.id) }}" enctype="multipart/form-data" data-photo>
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <label>Add a picture <input type="file" name="photo" accept="image/*" required></label>
+  <button>Add picture</button>
+</form>{% endif %}
+{% if g.player %}
+<form method="post" action="{{ url_for('react', mid=m.id) }}" class="reactions">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  {% for e in REACTIONS %}{% set c = social.reactions.get(e, [0, False]) %}<button name="emoji" value="{{ e }}" aria-pressed="{{ 'true' if c[1] else 'false' }}" class="{{ 'on' if c[1] }}">{{ e }}{% if c[0] %} {{ c[0] }}{% endif %}</button>{% endfor %}
+</form>{% else %}
+<p class="reactions">{% for e, c in social.reactions.items() %}<span>{{ e }} {{ c[0] }}</span> {% endfor %}</p>{% endif %}
+{% for c in social.comments %}<form method="post" action="{{ url_for('comment', mid=m.id) }}" class="row">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <span><b>{{ c.who }}</b> {{ c.text }}</span>
+  {% if g.admin or (g.player and g.player.id == c.player_id) %}<button class="link" name="delete" value="{{ c.id }}" aria-label="Delete comment">Delete</button>{% endif %}
+</form>{% endfor %}
+{% if g.player %}
+<form method="post" action="{{ url_for('comment', mid=m.id) }}">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <label>Write a comment <input name="text" maxlength="{{ comment_max }}" autocomplete="off"></label>
+  <button>Send</button>
+</form>{% endif %}
 {% endif %}
 {% if can_edit(m) %}<p><a href="{{ url_for('edit_match', mid=m.id) }}">Enter or correct the result · delete</a></p>{% else %}<p class="muted">Only the two players and the admin can change this match.</p>{% endif %}
 {% endif %}

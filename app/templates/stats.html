@@ -69,7 +69,7 @@
 </table></div>
 <p class="muted">From the first to the last point, in matches scored point by point.</p>
 {% endif %}
-<p><a href="{{ url_for('year_page', year=year) if year else url_for('year_page') }}">Året i tennis: a player's year</a></p>
+<p><a href="{{ url_for('year_page', year=year) if year else url_for('year_page') }}">Året i tennis: a player's year</a> · <a href="{{ url_for('month_page') }}">Player of the month</a></p>
 
 {% if rackets %}
 <h2>Rackets</h2>

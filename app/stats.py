@@ -346,3 +346,107 @@ def year_extras(pid, year, matches, racket_names=None):
 def dt_weekday(iso):
     import datetime
     return datetime.date.fromisoformat(iso).weekday()
+
+
+# ---------- badges ----------
+BADGES = {"bagel": ("🥯", "Bagel", "Won a set 6–0."), "perfect": ("💯", "Perfect match", "Every set won 6–0."),
+          "comeback": ("🔄", "Comeback", "Won after losing the first set."), "marathon": ("⏱️", "Marathon", "Over 2 hours on court."),
+          "tiebreak": ("🎯", "Tie-break", "Won a set in a tie-break."), "revenge": ("😤", "Revenge", "Won after losing the last meeting."),
+          "fire": ("🔥", "On fire", "Five or more wins in a row.")}
+
+
+def badges(m, everything):
+    """{0: [keys], 1: [keys]} for a finished match; `everything` is all finished matches, oldest first."""
+    out = {0: [], 1: []}
+    if m["winner"] is None:
+        return out
+    before = [x for x in everything if (x["played"], x["id"]) < (m["played"], m["id"])]
+    last = next((x for x in reversed(before) if {x["p1"], x["p2"]} == {m["p1"], m["p2"]}), None)
+    secs = match_seconds(m)
+    for side in (0, 1):
+        pid = (m["p1"], m["p2"])[side]
+        got = out[side]
+        won = m["winner"] == side
+        mine = [tuple(x["score"]) if side == 0 else tuple(x["score"][::-1]) for x in m["sets"]]
+        if any(a == 6 and b == 0 for a, b in mine):
+            got.append("bagel")
+        if won and len(mine) >= 2 and all(a == 6 and b == 0 for a, b in mine):
+            got.append("perfect")
+        if won and mine and mine[0][0] < mine[0][1]:
+            got.append("comeback")
+        if secs and secs >= 7200:
+            got.append("marathon")
+        if any(x["tb"] and (a > b) for x, (a, b) in zip(m["sets"], mine)):
+            got.append("tiebreak")
+        if won and last is not None and last["winner"] is not None \
+                and (last["p1"], last["p2"])[last["winner"]] != pid:
+            got.append("revenge")
+        if won:
+            run = 1
+            for x in reversed([x for x in before if pid in (x["p1"], x["p2"])]):
+                if (x["p1"], x["p2"])[x["winner"]] != pid:
+                    break
+                run += 1
+            if run >= 5:
+                got.append("fire")
+    return out
+
+
+def badge_lines(m, everything):
+    """Plain sentences for the result mail: "🥯 Bagel: Åke won a set 6–0."."""
+    lines = []
+    for side, keys in badges(m, everything).items():
+        for k in keys:
+            emoji, name, why = BADGES[k]
+            lines.append(f"{emoji} {name}: {m['names'][side]}. {why}")
+    return lines
+
+
+def badge_totals(pid, everything):
+    """{key: how many matches} for one player over all finished matches."""
+    totals = {}
+    for i, m in enumerate(everything):
+        if pid in (m["p1"], m["p2"]):
+            for k in badges(m, everything)[0 if m["p1"] == pid else 1]:
+                totals[k] = totals.get(k, 0) + 1
+    return totals
+
+
+# ---------- player of the month ----------
+def month_review(ym, matches):
+    """ym is '2026-12'. Ranking (wins, then win %, then matches; at least 2 matches to qualify), the pair that met most
+    and the pair that had not met for longest before this month."""
+    ms = [m for m in matches if m["played"][:7] == ym]
+    rows, pairs = {}, {}
+    for m in ms:
+        for side in (0, 1):
+            pid = (m["p1"], m["p2"])[side]
+            r = rows.setdefault(pid, {"id": pid, "name": m["names"][side], "p": 0, "w": 0, "l": 0})
+            r["p"] += 1
+            r["w" if m["winner"] == side else "l"] += 1
+        key = tuple(sorted((m["p1"], m["p2"])))
+        pr = pairs.setdefault(key, {"names": None, "n": 0, "wins": {m["p1"]: 0, m["p2"]: 0}})
+        pr["names"] = {m["p1"]: m["names"][0], m["p2"]: m["names"][1]}
+        pr["n"] += 1
+        pr["wins"][(m["p1"], m["p2"])[m["winner"]]] += 1
+    table = sorted(rows.values(), key=lambda r: (-r["w"], -(r["w"] / r["p"]), -r["p"], r["name"].lower()))
+    for r in table:
+        r["pct"] = round(100 * r["w"] / r["p"])
+    qualified = [r for r in table if r["p"] >= 2]
+    winner = qualified[0] if qualified else None
+    rivalry = None
+    if pairs:
+        key = max(pairs, key=lambda k: (pairs[k]["n"], -abs(pairs[k]["wins"][k[0]] - pairs[k]["wins"][k[1]])))
+        pr = pairs[key]
+        rivalry = {"a": pr["names"][key[0]], "b": pr["names"][key[1]], "n": pr["n"],
+                   "wa": pr["wins"][key[0]], "wb": pr["wins"][key[1]]}
+    gap = None
+    for key, pr in pairs.items():
+        earlier = [m for m in matches if m["played"][:7] < ym and tuple(sorted((m["p1"], m["p2"]))) == key]
+        if earlier:
+            import datetime
+            first = min(m["played"] for m in ms if tuple(sorted((m["p1"], m["p2"]))) == key)
+            days = (datetime.date.fromisoformat(first) - datetime.date.fromisoformat(max(m["played"] for m in earlier))).days
+            if gap is None or days > gap["days"]:
+                gap = {"a": pr["names"][key[0]], "b": pr["names"][key[1]], "days": days}
+    return {"table": table, "winner": winner, "rivalry": rivalry, "gap": gap, "matches": len(ms)}

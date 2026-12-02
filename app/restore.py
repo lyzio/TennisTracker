@@ -31,6 +31,13 @@ def restore(path, data_dir, password, new_secret=False):
     if new_secret and os.path.exists(os.path.join(data_dir, "secret.key")):
         os.replace(os.path.join(data_dir, "secret.key"), os.path.join(data_dir, "secret.key.before-restore"))
     for name, data in files.items():
+        if name.startswith("photos/"):                     # names were checked by offsite.unpack
+            target = os.path.join(data_dir, name)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target + ".new", "wb") as f:
+                f.write(data)
+            os.replace(target + ".new", target)
+            continue
         target = os.path.join(data_dir, name)
         if os.path.exists(target):
             os.replace(target, target + ".before-restore")

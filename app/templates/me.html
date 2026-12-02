@@ -15,6 +15,9 @@
 <p class="muted">Only the admin can change your nickname.</p>
 
 {% if push_on %}
+<h2>My badges</h2>
+{% if badge_totals %}<p>{% for k, n in badge_totals.items() %}<span class="badge"><span aria-hidden="true">{{ BADGES[k][0] }}</span> {{ BADGES[k][1] }} × {{ n }}</span> {% endfor %}</p>
+{% else %}<p class="muted">No badges yet. A 6–0 set, a comeback or a long match earns one.</p>{% endif %}
 <h2>Notifications</h2>
 <div id="push" data-csrf="{{ csrf_token() }}" class="card">
   <p id="push-state" class="muted">Checking…</p>

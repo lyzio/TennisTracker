@@ -1,4 +1,4 @@
-import base64, datetime as dt, http.server, io, os, socket, sys, tempfile, threading, time, unittest
+import base64, tarfile, datetime as dt, http.server, io, os, socket, sys, tempfile, threading, time, unittest
 import urllib.parse
 from unittest import mock
 
@@ -79,6 +79,23 @@ class Settings(unittest.TestCase):
 
 
 class TheFile(unittest.TestCase):
+    def test_photos_travel_only_when_asked_and_restore_safely(self):
+        d = tempfile.mkdtemp()
+        db = os.path.join(d, "copy.db")
+        open(db, "wb").write(b"db")
+        os.makedirs(os.path.join(d, "photos", "7"))
+        open(os.path.join(d, "photos", "7", "3.jpg"), "wb").write(b"jpg")
+        self.assertEqual(sorted(offsite.unpack(offsite.decrypt(offsite.encrypt(offsite.pack(db, d, True), PW), PW))),
+                         ["photos/7/3.jpg", "tennis.db"])
+        self.assertEqual(sorted(offsite.unpack(offsite.pack(db, d))), ["tennis.db"])
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w:gz") as tar:
+            info = tarfile.TarInfo("photos/../../evil.jpg")
+            info.size = 1
+            tar.addfile(info, io.BytesIO(b"x"))
+        with self.assertRaises(offsite.Problem):
+            offsite.unpack(out.getvalue())
+
     def test_roundtrip_and_password(self):
         d, db = data_folder()
         blob = offsite.encrypt(offsite.pack(db, d), PW)

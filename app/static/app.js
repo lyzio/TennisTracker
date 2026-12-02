@@ -66,3 +66,32 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
     input.addEventListener("change", check);
   });
 })();
+
+// Match pictures: shrink them in the browser first (about 1600 px, JPEG), so a phone photo of 5 MB becomes a few hundred kB.
+document.querySelectorAll("form[data-photo]").forEach((form) => {
+  form.addEventListener("submit", async (e) => {
+    const file = form.querySelector("input[type=file]").files[0];
+    if (!file || !window.createImageBitmap || !window.fetch) return;      // no support: the plain form still works
+    e.preventDefault();
+    const button = form.querySelector("button");
+    button.disabled = true;
+    try {
+      const bitmap = await createImageBitmap(file);
+      const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(bitmap.width * scale);
+      canvas.height = Math.round(bitmap.height * scale);
+      canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise((ok) => canvas.toBlob(ok, "image/jpeg", 0.82));
+      const data = new FormData();
+      data.append("csrf", form.querySelector("[name=csrf]").value);
+      data.append("photo", blob, "photo.jpg");
+      const r = await fetch(form.action, { method: "POST", body: data });
+      location.href = r.url || location.href;
+      location.reload();
+    } catch (err) {
+      button.disabled = false;
+      form.submit();                                                       // let the server say what is wrong
+    }
+  });
+});

@@ -77,3 +77,10 @@ nav a.brand img{display:block;border-radius:8px;box-shadow:0 0 0 1px #ffffff40}
 .chart .b{stroke:#b5482a;fill:none;stroke-width:2.5;stroke-dasharray:6 3}
 
 .source{margin-top:24px;font-size:.85em;text-align:center}
+
+.badge{margin:6px 0}
+.photos{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0}
+.photos img{width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:10px;display:block}
+.reactions{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+.reactions button{min-width:44px;min-height:44px}
+.reactions button.on{outline:2px solid var(--accent, #14432f)}

@@ -1,4 +1,4 @@
-import datetime as dt, json, os, re, sqlite3, sys, tempfile, time, unittest
+import datetime as dt, io, json, os, re, sqlite3, sys, tempfile, time, unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
@@ -604,7 +604,7 @@ class Web(unittest.TestCase):
         self.post(ake, "/me/push", k_result="on", k_book="on", k_soon="on", lead="30")        # no mail when pushed
         self.post(bo, "/me/push", k_book="on", k_soon="on", also_mail="on", lead="60")         # result push off
         self.assertEqual(q("select push_off, push_lead, push_mail from players where id=?", self.ids["Åke"]),
-                         [("invite,answer,day,year", 30, 0)])
+                         [("invite,answer,day,year,comment", 30, 0)])
         _, mid = self.finish_match(ake, "Åke", "Bo")
         web.tick(time.time() + 700)
         self.assertEqual([p[0].endswith("dev1") for p in self.pushes], [True])               # Bo turned results off
@@ -905,6 +905,84 @@ class Web(unittest.TestCase):
         web.tick(time.time() + 700)
         bodies = [m.get_body(("plain",)).get_content() for m in self.sent]
         self.assertTrue(any("Åke's first win over Bo, in 2 matches." in b for b in bodies))
+
+    def jpeg(self, extra=b""):
+        # SOI, APP0, an EXIF segment with a GPS-like payload, a comment, then scan data and EOI
+        exif = b"\xff\xe1" + (len(b"Exif GPS 59.3,18.0") + 2).to_bytes(2, "big") + b"Exif GPS 59.3,18.0"
+        app0 = b"\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+        sos = b"\xff\xda\x00\x08\x01\x01\x00\x00?\x00" + b"\x12\x34" + extra
+        return b"\xff\xd8" + app0 + exif + b"\xff\xfe\x00\x05cam" + sos + b"\xff\xd9"
+
+    def test_photos_are_cleaned_limited_and_private(self):
+        ake, cia = self.login("Åke"), self.login("Cia")
+        _, mid = self.finish_match(ake, "Åke", "Bo")
+        up = lambda c, data, name="p.jpg": c.post(f"/match/{mid}/photo", data={"csrf": self.csrf(c), "photo": (io.BytesIO(data), name)},
+                                                  content_type="multipart/form-data", follow_redirects=True)
+        self.assertIn("Only JPEG", up(ake, b"GIF89a....").text)
+        self.assertIn("too big", up(ake, self.jpeg(b"x" * 1_600_000)).text)
+        self.assertEqual(up(cia, self.jpeg()).status_code, 403)                  # not one of the players
+        up(ake, self.jpeg())
+        (pid,) = q("select id from match_photos")[0]
+        stored = open(web.photo_path(mid, pid), "rb").read()
+        self.assertNotIn(b"Exif", stored)
+        self.assertNotIn(b"cam", stored)
+        self.assertIn(b"JFIF", stored)
+        self.assertEqual(cia.get(f"/match/{mid}/photo/{pid}").mimetype, "image/jpeg")        # any logged in player may look
+        self.assertIn(f"/match/{mid}/photo/{pid}", cia.get(f"/match/{mid}").text)
+        self.assertIn("/login", web.app.test_client().get(f"/match/{mid}/photo/{pid}").location)
+        for _ in range(5):
+            up(ake, self.jpeg())
+        self.assertEqual(q("select count(*) from match_photos"), [(4,)])
+        self.assertEqual(self.post(cia, f"/match/{mid}/photo/{pid}/delete").status_code, 403)
+        self.post(ake, f"/match/{mid}/photo/{pid}/delete")
+        self.assertFalse(os.path.exists(web.photo_path(mid, pid)))
+        self.post(ake, f"/match/{mid}/delete", sure="1")
+        self.assertFalse(os.path.isdir(os.path.dirname(web.photo_path(mid, pid))))
+
+    def csrf(self, client):
+        with client.session_transaction() as s:
+            s.setdefault("csrf", "t")
+            return s["csrf"]
+
+    def test_reactions_and_comments(self):
+        ake, bo, cia = self.login("Åke"), self.login("Bo"), self.login("Cia")
+        _, mid = self.finish_match(ake, "Åke", "Bo")
+        self.post(cia, f"/match/{mid}/react", emoji="🔥")
+        self.post(bo, f"/match/{mid}/react", emoji="🔥")
+        self.post(cia, f"/match/{mid}/react", emoji="🐛")                         # not on the list
+        self.assertEqual(q("select emoji, count(*) from reactions group by emoji"), [("🔥", 2)])
+        self.post(cia, f"/match/{mid}/react", emoji="🔥")                         # again = take it back
+        self.assertEqual(q("select count(*) from reactions"), [(1,)])
+        self.post(cia, f"/match/{mid}/comment", text="  Great   match!  " + "x" * 300)
+        (cid, text) = q("select id, text from comments")[0]
+        self.assertTrue(text.startswith("Great match! xxx") and len(text) == 200)
+        self.assertIn("Great match!", ake.get(f"/match/{mid}").text)
+        self.assertEqual([p[0] for p in self.pushes], [])                         # nobody subscribed to push
+        self.post(ake, f"/match/{mid}/comment", delete=str(cid))                  # a player may not delete a stranger's comment
+        self.assertEqual(q("select count(*) from comments"), [(1,)])
+        self.post(cia, f"/match/{mid}/comment", delete=str(cid))
+        self.assertEqual(q("select count(*) from comments"), [(0,)])
+        for i in range(web.MAX_COMMENTS + 3):
+            web.limiter.clear()
+            self.post(cia, f"/match/{mid}/comment", text=f"c{i}")
+        self.assertEqual(q("select count(*) from comments"), [(web.MAX_COMMENTS,)])
+        anon = web.app.test_client()
+        self.assertEqual(self.post(anon, f"/match/{mid}/comment", text="hi").status_code, 200)
+        self.assertEqual(q("select count(*) from comments"), [(web.MAX_COMMENTS,)])
+
+    def test_badges_and_month_page(self):
+        ake = self.login("Åke")
+        _, mid = self.new(ake, "Åke", "Bo", action="result", s1a="6", s1b="0", s2a="6", s2b="0", played=self.day(0))
+        page = ake.get(f"/match/{mid}").text
+        for word in ("Bagel", "Perfect match"):
+            self.assertIn(word, page)
+        self.assertIn("Bagel × 1", ake.get("/me").text)
+        self.finish_match(ake, "Åke", "Bo")
+        month = ake.get("/month").text
+        self.assertIn("🏆", month)
+        self.assertIn("Most meetings", month)
+        mail_text = [m for m in self.sent]
+        self.assertEqual(len(mail_text), 0)
 
     def year_subjects(self):
         return sorted((m["To"], m["Subject"]) for m in self.sent if "year in tennis" in m["Subject"])

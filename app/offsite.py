@@ -75,11 +75,20 @@ def day_name(day):
     return f"tennis-{day:%Y%m%d}.tar.gz.age"
 
 
-def pack(db_copy, data_dir):
-    """tar.gz bytes of the day's database copy plus the two key files."""
+PHOTO = re.compile(r"photos/\d{1,9}/\d{1,9}\.jpg")
+
+
+def pack(db_copy, data_dir, photos=False):
+    """tar.gz bytes of the day's database copy plus the two key files (and the match photos if asked)."""
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode="w:gz") as tar:
         tar.add(db_copy, arcname="tennis.db")
+        base = os.path.join(data_dir, "photos")
+        for folder in sorted(os.listdir(base)) if photos and os.path.isdir(base) else []:
+            for name in sorted(os.listdir(os.path.join(base, folder))):
+                arc = f"photos/{folder}/{name}"
+                if PHOTO.fullmatch(arc):
+                    tar.add(os.path.join(base, folder, name), arcname=arc)
         for name in ("vapid.pem", "secret.key"):
             path = os.path.join(data_dir, name)
             if os.path.exists(path):
@@ -103,7 +112,7 @@ def unpack(data):
     found = {}
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
         for member in tar.getmembers():
-            if member.name not in INSIDE or not member.isfile() or member.size > 2 ** 31:
+            if not (member.name in INSIDE or PHOTO.fullmatch(member.name)) or not member.isfile() or member.size > 2 ** 31:
                 raise Problem(f"Unexpected item in the backup: {member.name}")
             found[member.name] = tar.extractfile(member).read()
     if "tennis.db" not in found:
@@ -351,7 +360,8 @@ def run(data_dir, db_copy, now=None, force=False, env=None, connector=None):
     try:
         write_state(data_dir, tried=now)
         try:
-            blob = encrypt(pack(db_copy, data_dir), cfg["password"])
+            with_photos = (os.environ if env is None else env).get("BACKUP_PHOTOS", "").strip() == "1"
+            blob = encrypt(pack(db_copy, data_dir, with_photos), cfg["password"])
             with (connector or connect)(cfg, data_dir) as target:
                 target.put(name, blob)
                 removed = prune(target, cfg["keep"])

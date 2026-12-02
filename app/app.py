@@ -6,18 +6,20 @@ import json
 import os
 import re
 import secrets
+import shutil
 import sqlite3
 import threading
 import time
 from urllib.parse import urlsplit
 
-from flask import Flask, Response, abort, flash, g, redirect, render_template, request, session, url_for
+from flask import Flask, Response, abort, flash, g, redirect, render_template, request, send_file, session, url_for
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 import scoring
 import auth
 import mail
 import offsite
+import photos
 import push
 import stats
 
@@ -40,7 +42,8 @@ SURFACES = {"": "Not set", "clay": "Clay", "hard": "Hard court", "indoor": "Indo
 KINDS = {"": "Not set", "friendly": "Friendly", "league": "League / tournament"}
 PUSH_KINDS = {"result": "The result of a match", "book": "Reminder to book the next game",
               "invite": "Invitations, changes and cancellations", "answer": "Date suggestions and answers",
-              "day": "The day before a game", "soon": "Time to get ready", "year": "My year in tennis (28 December)"}
+              "day": "The day before a game", "soon": "Time to get ready", "year": "My year in tennis (28 December)",
+              "comment": "Comments and photos on my matches"}
 PUSH_LEADS = {0: "Off", 30: "30 minutes before", 60: "1 hour before", 120: "2 hours before", 180: "3 hours before"}
 DURATIONS = {30: "30 min", 45: "45 min", 60: "1 hour", 75: "1 h 15 min", 90: "1 h 30 min", 105: "1 h 45 min",
              120: "2 hours", 150: "2 h 30 min", 180: "3 hours"}
@@ -89,6 +92,15 @@ CREATE TABLE IF NOT EXISTS push_sent (
   match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
   player_id INTEGER NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL,
   PRIMARY KEY (match_id, player_id, kind, key));
+CREATE TABLE IF NOT EXISTS match_photos (
+  id INTEGER PRIMARY KEY, match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+  player_id INTEGER NOT NULL, created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS reactions (
+  match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE, player_id INTEGER NOT NULL,
+  emoji TEXT NOT NULL, PRIMARY KEY (match_id, player_id, emoji));
+CREATE TABLE IF NOT EXISTS comments (
+  id INTEGER PRIMARY KEY, match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+  player_id INTEGER NOT NULL, text TEXT NOT NULL, created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS year_sent (
   year TEXT NOT NULL, player_id INTEGER NOT NULL, sent REAL NOT NULL, PRIMARY KEY (year, player_id));
 CREATE TABLE IF NOT EXISTS places (
@@ -257,6 +269,8 @@ def safe_next(path):
 @app.before_request
 def guard():
     g.admin, g.player = False, None
+    if request.endpoint == "add_photo":
+        request.max_content_length = PHOTO_REQUEST_MAX
     if request.endpoint in ("static", "health", "manifest", "service_worker"):
         return
     if session.get("admin") == ADMIN_MARK and time.time() - session.get("since", 0) < ADMIN_HOURS * 3600:
@@ -480,7 +494,8 @@ def me():
                         " ORDER BY retired, name", (p["id"],)).fetchall()
     on = push.enabled(mail.PUBLIC_URL)
     devices = db().execute("SELECT * FROM push_subs WHERE player_id=? ORDER BY created", (p["id"],)).fetchall() if on else []
-    return render_template("me.html", p=p, gear=gear, today=dt.date.today().isoformat(), push_on=on, devices=devices,
+    return render_template("me.html", p=p, gear=gear, badge_totals=stats.badge_totals(p["id"], finished()), BADGES=stats.BADGES,
+                            today=dt.date.today().isoformat(), push_on=on, devices=devices,
                            push_off=p["push_off"].split(","))
 
 
@@ -917,15 +932,146 @@ def match(mid):
     for pid in (m["p1"], m["p2"]):
         gear[pid] = db().execute("SELECT * FROM equipment WHERE player_id=? ORDER BY retired, name", (pid,)).fetchall()
     names = {r["id"]: r["name"] for rows in gear.values() for r in rows}
-    timing, miles = None, []
+    timing, miles, earned, social = None, [], {0: [], 1: []}, None
     if m["winner"] is not None:
-        miles = stats.milestones(m, finished())
+        everything = finished()
+        miles = stats.milestones(m, everything)
+        earned = stats.badges(m, everything)
+        social = match_social(mid)
         secs, game = stats.match_seconds(m), stats.longest_game(m)
         if secs:
             timing = {"total": stats.clock(secs), "game": (stats.clock(game[0]), game[1]) if game else None}
     return render_template("match.html", m=m, st=state, short=short_names(m["names"]), links=links,
                            max_links=MAX_LINKS, invites=invites, planner=planner, rematch=rematch,
-                           gear=gear, racket_names=names, owes=cost_line(m), timing=timing, milestones=miles)
+                           gear=gear, racket_names=names, owes=cost_line(m), timing=timing, milestones=miles,
+                           earned=earned, BADGES=stats.BADGES, social=social, REACTIONS=REACTIONS,
+                           max_photos=photos.MAX_PER_MATCH, comment_max=COMMENT_MAX)
+
+
+def match_social(mid):
+    """Photos, reactions (count and whether I gave it) and comments of a finished match."""
+    me = g.player["id"] if g.player else None
+    names = players()
+    counts = {}
+    for r in db().execute("SELECT emoji, player_id FROM reactions WHERE match_id=?", (mid,)):
+        c = counts.setdefault(r["emoji"], [0, False])
+        c[0] += 1
+        c[1] = c[1] or r["player_id"] == me
+    return {"photos": db().execute("SELECT * FROM match_photos WHERE match_id=? ORDER BY id", (mid,)).fetchall(),
+            "reactions": counts,
+            "comments": [dict(c, who=names.get(c["player_id"], "?"))
+                         for c in db().execute("SELECT * FROM comments WHERE match_id=? ORDER BY id", (mid,))]}
+
+
+def photo_path(mid, pid):
+    return os.path.join(DATA_DIR, "photos", str(mid), f"{pid}.jpg")
+
+
+def drop_photos(mid):
+    shutil.rmtree(os.path.join(DATA_DIR, "photos", str(mid)), ignore_errors=True)
+
+
+def finished_match(mid):
+    m = get_match(mid)
+    if m["winner"] is None:
+        abort(400)
+    return m
+
+
+@app.post("/match/<int:mid>/react")
+def react(mid):
+    finished_match(mid)
+    emoji = request.form.get("emoji", "")
+    if g.player is None or emoji not in REACTIONS:
+        abort(403 if g.player is None else 400)
+    with db():
+        gone = db().execute("DELETE FROM reactions WHERE match_id=? AND player_id=? AND emoji=?",
+                            (mid, g.player["id"], emoji)).rowcount
+        if not gone:
+            db().execute("INSERT INTO reactions(match_id,player_id,emoji) VALUES (?,?,?)", (mid, g.player["id"], emoji))
+    return redirect(url_for("match", mid=mid) + "#social")
+
+
+@app.post("/match/<int:mid>/comment")
+def comment(mid):
+    m = finished_match(mid)
+    f = request.form
+    if f.get("delete", "").isdigit():
+        row = db().execute("SELECT * FROM comments WHERE id=? AND match_id=?", (int(f["delete"]), mid)).fetchone()
+        if row and (g.admin or (g.player and g.player["id"] == row["player_id"])):
+            with db():
+                db().execute("DELETE FROM comments WHERE id=?", (row["id"],))
+        return redirect(url_for("match", mid=mid) + "#social")
+    text = " ".join(f.get("text", "").split())[:COMMENT_MAX]
+    if g.player is None:
+        abort(403)
+    if not text:
+        return redirect(url_for("match", mid=mid) + "#social")
+    if not limiter.take((f"comment:{g.player['id']}", 60, 5)):
+        flash("Wait a moment before writing again.")
+    elif db().execute("SELECT COUNT(*) FROM comments WHERE match_id=?", (mid,)).fetchone()[0] >= MAX_COMMENTS:
+        flash(f"At most {MAX_COMMENTS} comments per match.")
+    else:
+        with db():
+            db().execute("INSERT INTO comments(match_id,player_id,text,created) VALUES (?,?,?,?)",
+                         (mid, g.player["id"], text, time.time()))
+        notify([p for p in (m["p1"], m["p2"]) if p != g.player["id"]], "comment",
+               f"{display(g.player)} commented on {m['names'][0]} - {m['names'][1]}", text, f"/match/{mid}#social")
+    return redirect(url_for("match", mid=mid) + "#social")
+
+
+@app.post("/match/<int:mid>/photo")
+def add_photo(mid):
+    m = finished_match(mid)
+    if not can_edit(m):
+        abort(403)
+    upload = request.files.get("photo")
+    try:
+        if upload is None:
+            raise photos.Bad("Choose a picture.")
+        data = upload.read(photos.MAX_BYTES + 1)
+        if db().execute("SELECT COUNT(*) FROM match_photos WHERE match_id=?", (mid,)).fetchone()[0] >= photos.MAX_PER_MATCH:
+            raise photos.Bad(f"At most {photos.MAX_PER_MATCH} pictures per match.")
+        data = photos.clean(data)
+    except photos.Bad as e:
+        flash(str(e))
+        return redirect(url_for("match", mid=mid) + "#social")
+    with db():
+        pid = db().execute("INSERT INTO match_photos(match_id,player_id,created) VALUES (?,?,?)",
+                           (mid, g.player["id"] if g.player else 0, time.time())).lastrowid
+    path = photo_path(mid, pid)
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(data)
+    if g.player:
+        notify([p for p in (m["p1"], m["p2"]) if p != g.player["id"]], "comment",
+               f"New picture: {m['names'][0]} - {m['names'][1]}", f"{display(g.player)} added a picture.", f"/match/{mid}#social")
+    return redirect(url_for("match", mid=mid) + "#social")
+
+
+@app.get("/match/<int:mid>/photo/<int:pid>")
+def photo(mid, pid):
+    row = db().execute("SELECT 1 FROM match_photos WHERE id=? AND match_id=?", (pid, mid)).fetchone()
+    if not row or not os.path.exists(photo_path(mid, pid)):
+        abort(404)
+    resp = send_file(photo_path(mid, pid), mimetype="image/jpeg")
+    resp.headers["Content-Disposition"] = "inline"
+    return resp
+
+
+@app.post("/match/<int:mid>/photo/<int:pid>/delete")
+def delete_photo(mid, pid):
+    m = get_match(mid)
+    row = db().execute("SELECT * FROM match_photos WHERE id=? AND match_id=?", (pid, mid)).fetchone()
+    if not row or not (can_edit(m) or (g.player and g.player["id"] == row["player_id"])):
+        abort(403 if row else 404)
+    with db():
+        db().execute("DELETE FROM match_photos WHERE id=?", (pid,))
+    try:
+        os.remove(photo_path(mid, pid))
+    except OSError:
+        pass
+    return redirect(url_for("match", mid=mid) + "#social")
 
 
 def cost_line(m):
@@ -1189,6 +1335,7 @@ def cancel_planned(mid):
     push_invites(m, rows, "cancelled")
     with db():
         db().execute("DELETE FROM matches WHERE id=?", (mid,))
+    drop_photos(mid)
     if messages:
         report(mail.send(messages), len(messages), "Cancellation")
 
@@ -1377,6 +1524,20 @@ def year_page():
     return render_template("year.html", names=names, years=years, year=year, pid=pid, r=review, clock=stats.clock)
 
 
+@app.route("/month")
+def month_page():
+    """Player of the month and the month's rivalries."""
+    everything = finished()
+    months = sorted({m["played"][:7] for m in everything}, reverse=True)
+    ym = request.args.get("m", "")
+    ym = ym if ym in months else (months[0] if months else "")
+    review = stats.month_review(ym, everything) if ym else None
+    year, month = (ym[:4], int(ym[5:])) if ym else ("", 0)
+    label = f"{stats.MONTHS[month - 1]} {year}" if ym else ""
+    return render_template("month.html", months=[(x, f"{stats.MONTHS[int(x[5:]) - 1]} {x[:4]}") for x in months],
+                           ym=ym, label=label, r=review)
+
+
 def court_rows(ms):
     """Finished matches per place (spelled any way): count, last date, who won how often."""
     names, rows = players(), {}
@@ -1532,6 +1693,9 @@ def result_mail(m, rec, planner, ra, rb, miles=()):
                                       players=m["names"], details=details, button=button))
 
 
+REACTIONS = ["👍", "🔥", "👏", "😂", "😮", "💪"]
+COMMENT_MAX, MAX_COMMENTS = 200, 30
+PHOTO_REQUEST_MAX = photos.MAX_BYTES + 100 * 1024     # the one request that may be bigger than 32 kB
 LAST = {"year": 0.0}            # when the year mails were last tried (a failed mail is tried again after 15 minutes)
 YEAR_MAIL_FROM = (12, 28)       # the year in review goes out on this day (from 09:00 local), a few days of catch-up
 
@@ -1626,7 +1790,7 @@ def send_result(mid):
     m = get_match(mid)
     everything = finished()
     ra, rb, _ = stats.head_to_head(m["p1"], m["p2"], everything)
-    miles = stats.milestones(m, everything)
+    miles = stats.milestones(m, everything) + stats.badge_lines(m, everything)
     planner = next_planner(m)
     got = set()
     for pid in (m["p1"], m["p2"]):
