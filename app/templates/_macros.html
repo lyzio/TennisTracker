@@ -74,3 +74,9 @@
   {% for k, t in KINDS.items() %}<option value="{{ k }}" {{ 'selected' if f.get('kind', '') == k }}>{{ t }}</option>{% endfor %}
 </select></label>
 {% endmacro %}
+
+{% macro countfield(value='') %}
+<label>Count <select name="count">
+  <option value="points">Points</option><option value="games" {{ 'selected' if value == 'games' }}>Just games</option>
+</select></label>
+{% endmacro %}

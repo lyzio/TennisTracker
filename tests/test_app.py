@@ -1250,6 +1250,65 @@ def fm(i, p1, p2, winner, day="2026-06-01", names=("A", "B"), surface="", second
             "events": events, "pt_times": times, "best_of": 3, "games": 6, "noad": 0, "mtb": 0, "first_server": 0}
 
 
+class JustGames(unittest.TestCase):
+    setUp, post, login, new = Web.setUp, Web.post, Web.login, Web.new
+
+    def tap(self, c, mid, ev):
+        n = len(q("select events from matches where id=?", mid)[0][0])
+        return self.post(c, f"/match/{mid}/score", ev=ev, n=str(n))
+
+    def row(self, mid):
+        return q("select games_only, events, sets, game_notes, winner from matches where id=?", mid)[0]
+
+    def test_games_notes_and_tiebreak(self):
+        c = self.login("Åke")
+        _, mid = self.new(c, "Åke", "Bo", action="live", count="games")
+        page = c.get(f"/match/{mid}").get_data(as_text=True)
+        self.assertIn('value="A">Game', page)
+        self.assertNotIn('value="a"', page)
+        self.assertNotIn("<th>Points</th>", page)
+        self.assertEqual(self.post(c, f"/match/{mid}/score", ev="a", n="0").status_code, 400)
+        self.tap(c, mid, "A")
+        page = self.tap(c, mid, "note30").get_data(as_text=True)
+        self.assertIn("Set 1, game 1: Åke 40–30", page)
+        self.tap(c, mid, "note99")
+        self.assertEqual(self.row(mid)[3], '{"0": "30"}')
+        self.tap(c, mid, "note")                      # remove
+        self.assertEqual(self.row(mid)[3], "{}")
+        self.tap(c, mid, "note15")
+        self.tap(c, mid, "undo")                      # undo takes the note along
+        self.assertEqual(self.row(mid)[1:4:2], ("", "{}"))
+        for ev in "AB" * 6:
+            self.tap(c, mid, ev)
+        page = c.get(f"/match/{mid}").get_data(as_text=True)
+        self.assertIn("Tie-break to", page)
+        self.assertIn('value="a"', page)
+        page = self.tap(c, mid, "A").get_data(as_text=True)      # only the winner
+        self.assertNotIn("Note score of last game", page)
+        self.assertIn('"score": [7, 6], "tb": null', self.row(mid)[2])
+        self.tap(c, mid, "undo")
+        for ev in "a" * 7:                             # counted instead
+            self.tap(c, mid, ev)
+        self.assertIn('"tb": [7, 0]', self.row(mid)[2])
+        for ev in "A" * 6:
+            self.tap(c, mid, ev)
+        self.assertEqual(self.row(mid)[4], 0)
+        page = self.tap(c, mid, "note0").get_data(as_text=True)   # the match's last game can be noted too
+        self.assertIn("Set 2, game 6: Åke 40–0", page)
+        self.assertNotIn("Point detail", page)
+
+    def test_points_is_default_and_planned_start(self):
+        c = self.login("Åke")
+        _, mid = self.new(c, "Åke", "Bo", action="live")
+        self.assertEqual(self.row(mid)[0], 0)
+        self.assertIn('value="a"', c.get(f"/match/{mid}").get_data(as_text=True))
+        self.assertNotIn("Note score", self.tap(c, mid, "A").get_data(as_text=True))
+        _, mid = self.new(c, "Åke", "Bo", action="plan")
+        self.assertIn('name="count"', c.get(f"/match/{mid}").get_data(as_text=True))
+        self.post(c, f"/match/{mid}/start", server="0", count="games")
+        self.assertEqual(self.row(mid)[0], 1)
+
+
 class StatsMath(unittest.TestCase):
     def test_titles_and_extras(self):
         r = {"p": 4, "w": 4, "l": 0, "best": 4, "surfaces": [], "pct": 100}

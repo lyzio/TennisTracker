@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import setinputs, formatfields, whenfields, nextfields, kindfields %}
+{% from "_macros.html" import setinputs, formatfields, whenfields, nextfields, kindfields, countfield %}
 {% block body %}
 <h1>New match</h1>
 <form method="post">
@@ -27,6 +27,7 @@
   <fieldset><legend>After the game</legend>
     {{ nextfields(f) }}
   </fieldset>
+  <fieldset><legend>Live scoring</legend>{{ countfield(f.get('count')) }}</fieldset>
   <button class="primary" name="action" value="live">Score it live now</button>
   <button name="action" value="plan">Save as planned game</button>
   <details {{ 'open' if f.get('action') == 'result' }}>

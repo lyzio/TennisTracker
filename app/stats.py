@@ -165,7 +165,7 @@ def longest_game(m):
     """(seconds, label) of the game that took longest, from its first to its last point. None if unknown.
     Games given as one tap (A/B) have no length."""
     t = point_times(m)
-    if not t or m.get("winner") is None:
+    if not t or m.get("winner") is None or m.get("games_only"):
         return None
     fmt = {k: m[k] for k in ("best_of", "games", "noad", "mtb")}
     best = None

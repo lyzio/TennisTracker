@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import nextfields, kindfields %}
+{% from "_macros.html" import nextfields, kindfields, countfield %}
 {% block body %}
 <p class="muted">{{ m.played }}{{ ' ' ~ clock_span(m) if m.time }}{{ ' · ' ~ m.place if m.place }} · {{ 'One set' if m.best_of == 1 else 'Best of %d' % m.best_of }} · sets to {{ m.games }}{{ ' · match tie-break' if m.mtb }}{{ ' · no-ad' if m.noad }}{{ ' · ' ~ SURFACES[m.surface] if m.surface }}{{ ' · ' ~ KINDS[m.kind] if m.kind }}</p>
 {% if m.note %}<p>{{ m.note }}</p>{% endif %}
@@ -24,6 +24,7 @@
   <label>Serves first <select name="server">
     {% for p in (0, 1) %}<option value="{{ p }}" {{ 'selected' if m.first_server == p }}>{{ m.names[p] }}</option>{% endfor %}
   </select></label>
+  {{ countfield() }}
   <button class="primary">Start live scoring</button>
 </form>
 <a class="button" href="{{ url_for('edit_match', mid=m.id) }}">Enter the result</a>
@@ -77,16 +78,17 @@
 </details>
 {% endif %}
 {% else %}
+{% set counting = st and (not m.games_only or st.tiebreak) %}
 <table class="board">
   <tr><th></th>
     {% for s in m.sets %}<th>{{ 'MTB' if s.mtb else loop.index }}</th>{% endfor %}
-    {% if st and st.winner is none %}{% if not st.match_tiebreak %}<th>Games</th>{% endif %}<th>Points</th>{% endif %}
+    {% if st and st.winner is none %}{% if not st.match_tiebreak %}<th>Games</th>{% endif %}{% if counting %}<th>Points</th>{% endif %}{% endif %}
   </tr>
   {% for p in (0, 1) %}
   <tr>
     <td class="name">{{ m.names[p] }}{% if m.winner == p %} 🏆{% elif st and st.winner is none and st.server == p %} <span class="serve" title="Serving">●</span>{% endif %}</td>
     {% for s in m.sets %}<td>{{ s.score[p] }}{% if s.tb and s.score[p] < s.score[1-p] %}<sup>{{ s.tb[p] }}</sup>{% endif %}</td>{% endfor %}
-    {% if st and st.winner is none %}{% if not st.match_tiebreak %}<td>{{ st.games[p] }}</td>{% endif %}<td class="pts">{{ st.points[p] }}</td>{% endif %}
+    {% if st and st.winner is none %}{% if not st.match_tiebreak %}<td>{{ st.games[p] }}</td>{% endif %}{% if counting %}<td class="pts">{{ st.points[p] }}</td>{% endif %}{% endif %}
   </tr>
   {% endfor %}
 </table>
@@ -135,7 +137,7 @@
   {% elif st.status == 'deciding' %}<p>Deciding point<br><small>Receiver chooses the side</small></p>{% endif %}
 </div>
 {% endif %}
-<p class="muted">● {{ m.names[st.server] }} serves{% if st.side %} from the {{ st.side }} side{% endif %}</p>
+<p class="muted">● {{ m.names[st.server] }} serves{% if st.side and counting %} from the {{ st.side }} side{% endif %}</p>
 {% for n in st.notes %}<p class="note">{{ n }}</p>{% endfor %}
 {% endif %}
 
@@ -144,17 +146,38 @@
   <input type="hidden" name="csrf" value="{{ csrf_token() }}">
   <input type="hidden" name="n" value="{{ m.events|length }}">
   {% if st.winner is none %}
+  {% if counting %}
   <div class="two">
     {% for p, ev in [(0,'a'),(1,'b')] %}<button class="point" name="ev" value="{{ ev }}">Point<br><b>{{ short[p] }}</b></button>{% endfor %}
   </div>
+  {% endif %}
   {% if st.raw_points == [0, 0] and not st.match_tiebreak %}
   <div class="two">
-    {% for p, ev in [(0,'A'),(1,'B')] %}<button name="ev" value="{{ ev }}">Whole game to {{ short[p] }}</button>{% endfor %}
+    {% for p, ev in [(0,'A'),(1,'B')] %}
+    {% if not m.games_only %}<button name="ev" value="{{ ev }}">Whole game to {{ short[p] }}</button>
+    {% elif st.tiebreak %}<button name="ev" value="{{ ev }}">Tie-break to {{ short[p] }}</button>
+    {% else %}<button class="point" name="ev" value="{{ ev }}">Game<br><b>{{ short[p] }}</b></button>{% endif %}
+    {% endfor %}
   </div>
   {% endif %}
   {% endif %}
   {% if m.events %}<button name="ev" value="undo">↶ Undo last</button>{% endif %}
+  {% if notable %}
+  <details><summary>Note score of last game</summary>
+    <p class="muted">{{ m.names[1 if m.events[-1] == 'B' else 0] }} won it. What did the other player have?</p>
+    <div class="two">
+      {% for v, label in [('0', '40–0'), ('15', '40–15'), ('30', '40–30'), ('40', 'Deciding point' if m.noad else 'Deuce game')] %}
+      <button name="ev" value="note{{ v }}" aria-pressed="{{ 'true' if last_note == v else 'false' }}" class="{{ 'primary' if last_note == v }}">{{ label }}</button>
+      {% endfor %}
+    </div>
+    {% if last_note %}<button class="link" name="ev" value="note">Remove note</button>{% endif %}
+  </details>
+  {% endif %}
 </form>
+{% endif %}
+{% if noted %}
+<h2>Noted game scores</h2>
+<p>{% for n in noted %}Set {{ n.set }}, game {{ n.game }}: {{ short[n.winner] }} {{ n.score }}<br>{% endfor %}</p>
 {% endif %}
 <h2>Recordings</h2>
 {% for l in links %}

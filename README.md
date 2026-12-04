@@ -8,7 +8,7 @@ the screenshots come from `python tools/screenshots.py`, with invented data).
 * Personal login: nickname + 6-digit PIN, with an optional name shown to others. `/admin` (password) manages the players.
 * Only the two players in a match, and the admin, can change it.
 * Optional mail: PIN links, and game invitations with calendar file and accept/decline.
-* Live scoring, point by point or whole games, with undo. Or type in the result.
+* Live scoring, point by point or just games (with an optional note of a game's score), with undo. Or type in the result.
 * Planned games with date, time and place, an "Add to calendar" button, and a reminder mail the day before (with the calendar file).
 * After a match: result mail to both players, and a choice of who books the next game (loser, winner, take turns or nobody),
   with an automatic "Don't forget to book the next tennis match" reminder after 3, 7 or 14 days.

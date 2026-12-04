@@ -163,7 +163,8 @@ ADDED = {
                 "duration": "INTEGER NOT NULL DEFAULT 90",
                 "paid1": "INTEGER NOT NULL DEFAULT 0", "paid2": "INTEGER NOT NULL DEFAULT 0",
                 "surface": "TEXT NOT NULL DEFAULT ''", "kind": "TEXT NOT NULL DEFAULT ''",
-                "pt_times": "TEXT NOT NULL DEFAULT ''"},
+                "pt_times": "TEXT NOT NULL DEFAULT ''",
+                "games_only": "INTEGER NOT NULL DEFAULT 0", "game_notes": "TEXT NOT NULL DEFAULT ''"},
     "players": {"email": "TEXT NOT NULL DEFAULT ''", "pin_hash": "TEXT NOT NULL DEFAULT ''",
                 "session_key": "TEXT NOT NULL DEFAULT ''", "token_hash": "TEXT NOT NULL DEFAULT ''",
                 "token_expires": "REAL NOT NULL DEFAULT 0",
@@ -172,6 +173,8 @@ ADDED = {
                 "year_mail": "INTEGER NOT NULL DEFAULT 1", "cal_token": "TEXT NOT NULL DEFAULT ''"},
 }
 MAX_LINKS = 10
+# "Just games" scoring: the loser's points that can be noted for a finished game.
+GAME_NOTES = ("0", "15", "30", "40")
 ADMIN_HOURS = 12
 
 
@@ -927,14 +930,15 @@ def new_match():
             with db():
                 mid = db().execute(
                     "INSERT INTO matches(p1,p2,played,time,place,note,best_of,games,noad,mtb,first_server,"
-                    "sets,winner,live,planned,next_by,remind_days,booked_by,finished_at,surface,kind,racket1,racket2,duration)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "sets,winner,live,planned,next_by,remind_days,booked_by,finished_at,surface,kind,racket1,racket2,duration,games_only)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (p1, p2, played, clock, place, note, fmt["best_of"], fmt["games"], fmt["noad"], fmt["mtb"],
                      int(f.get("server") == "1"), json.dumps(sets), winner,
                      int(action == "live"), int(action == "plan"), next_by, remind_days,
                      g.player["id"] if g.player and g.player["id"] in (p1, p2) else None,
                      time.time() if winner is not None else 0, surface, kind,
-                     default_racket(p1), default_racket(p2), minutes)).lastrowid
+                     default_racket(p1), default_racket(p2), minutes,
+                     int(action == "live" and f.get("count") == "games"))).lastrowid
             return redirect(url_for("match", mid=mid))
     defaults = request.args if request.args else ({"p1": str(g.player["id"])} if g.player else {})
     return render_template("new.html", players=players(), today=dt.date.today().isoformat(),
@@ -969,7 +973,10 @@ def match(mid):
                            max_links=MAX_LINKS, invites=invites, planner=planner, rematch=rematch,
                            gear=gear, racket_names=names, owes=cost_line(m), timing=timing, milestones=miles,
                            earned=earned, BADGES=stats.BADGES, social=social, REACTIONS=REACTIONS,
-                           max_photos=photos.MAX_PER_MATCH, comment_max=COMMENT_MAX)
+                           max_photos=photos.MAX_PER_MATCH, comment_max=COMMENT_MAX,
+                           noted=noted_games(m, state) if state else [],
+                           notable=notable_game(m, state) if state else None,
+                           last_note=game_notes(m).get(len(m["events"]) - 1))
 
 
 def match_social(mid):
@@ -1219,8 +1226,9 @@ def start_match(mid):
     """Turn a planned game into a live one."""
     get_match(mid, edit=True)
     with db():
-        db().execute("UPDATE matches SET planned=0, live=1, played=?, first_server=? WHERE id=? AND planned=1",
-                     (dt.date.today().isoformat(), int(request.form.get("server") == "1"), mid))
+        db().execute("UPDATE matches SET planned=0, live=1, played=?, first_server=?, games_only=? WHERE id=? AND planned=1",
+                     (dt.date.today().isoformat(), int(request.form.get("server") == "1"),
+                      int(request.form.get("count") == "games"), mid))
     return redirect(url_for("match", mid=mid))
 
 
@@ -1296,6 +1304,31 @@ def point_times(m, new_events):
     return ",".join(times)
 
 
+def game_notes(m):
+    """Noted game scores of a "just games" match: {index in `events` of the game: loser's points}."""
+    return {int(k): v for k, v in json.loads(m["game_notes"] or "{}").items()}
+
+
+def noted_games(m, st):
+    """The noted games in order, ready to show."""
+    notes, out = game_notes(m), []
+    for sp in st["spans"]:
+        if sp["last"] in notes:
+            winner = int(st["events"][sp["last"]] == "B")
+            loser = notes[sp["last"]]
+            score = ("deciding point" if m["noad"] else "after deuce") if loser == "40" else f"40–{loser}"
+            out.append({"set": sp["set"], "game": sp["game"], "winner": winner, "score": score})
+    return out
+
+
+def notable_game(m, st):
+    """The game just finished, if its score can be noted: the last tap gave a normal game."""
+    if not m["games_only"] or not st["spans"]:
+        return None
+    sp = st["spans"][-1]
+    return sp if sp["last"] == len(st["events"]) - 1 and not sp["tb"] else None
+
+
 @app.post("/match/<int:mid>/score")
 def score(mid):
     with db():
@@ -1308,17 +1341,31 @@ def score(mid):
         if request.form.get("n") != str(len(m["events"])):
             flash("The score had already changed. Check it and tap again if needed.")
             return redirect(url_for("match", mid=mid))
+        if ev.startswith("note"):
+            st = scoring.replay(m["events"], fmt_of(m), m["first_server"])
+            sp, value = notable_game(m, st), ev[4:]
+            if sp and value in GAME_NOTES + ("",):
+                notes = game_notes(m)
+                notes.pop(sp["last"], None)
+                if value:
+                    notes[sp["last"]] = value
+                db().execute("UPDATE matches SET game_notes=? WHERE id=?", (json.dumps(notes), mid))
+            return redirect(url_for("match", mid=mid))
         if ev == "undo":
             events = m["events"][:-1]
         elif ev in ("a", "b", "A", "B") and m["winner"] is None:
+            # "Just games": single points are only counted in a tie-break.
+            if m["games_only"] and ev in "ab" and not scoring.replay(m["events"], fmt_of(m), m["first_server"])["tiebreak"]:
+                abort(400)
             events = m["events"] + ev
         else:
             return redirect(url_for("match", mid=mid))
         st = scoring.replay(events, fmt_of(m), m["first_server"])
         finished_at = 0 if st["winner"] is None else (m["finished_at"] if m["winner"] is not None else time.time())
-        db().execute("UPDATE matches SET events=?, sets=?, winner=?, finished_at=?, pt_times=? WHERE id=?",
+        notes = {k: v for k, v in game_notes(m).items() if k < len(st["events"])}   # undo drops the note too
+        db().execute("UPDATE matches SET events=?, sets=?, winner=?, finished_at=?, pt_times=?, game_notes=? WHERE id=?",
                      (st["events"], json.dumps(st["sets"]), st["winner"], finished_at,
-                      point_times(m, st["events"]), mid))
+                      point_times(m, st["events"]), json.dumps(notes), mid))
     return redirect(url_for("match", mid=mid))
 
 
@@ -1336,7 +1383,7 @@ def edit_match(mid):
             with db():
                 # Old results keep finished_at = 0, so correcting one never sends a result mail by itself.
                 finished_at = m["finished_at"] if m["winner"] is not None else time.time()
-                db().execute("UPDATE matches SET sets=?, winner=?, played=?, note=?, live=0, planned=0, events='', pt_times='',"
+                db().execute("UPDATE matches SET sets=?, winner=?, played=?, note=?, live=0, planned=0, events='', pt_times='', game_notes='',"
                              " finished_at=? WHERE id=?",
                              (json.dumps(sets), winner, played, request.form.get("note", "").strip()[:200],
                               finished_at, mid))
