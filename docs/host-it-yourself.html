@@ -21,7 +21,7 @@ curl -s 127.0.0.1:8103/health        # ok</pre>
 <p>Point your reverse proxy at <code>127.0.0.1:8103</code>. Then open <code>/admin</code>, log in with <code>ADMIN_PASSWORD</code>, add the players and give each a PIN.</p>
 <h2>Settings</h2>
 <table><tr><th>Setting</th><th>What it does</th></tr>
-<tr><td><code>ADMIN_PASSWORD</code></td><td>Password for /admin (at least 10 characters).</td></tr>
+<tr><td><code>ADMIN_PASSWORD</code></td><td>Password for /admin (at least 10 characters). Forgotten: <code>podman exec tennis python reset_admin.py</code>, then read the new one in <code>podman logs tennis</code>.</td></tr>
 <tr><td><code>PUBLIC_URL</code>, <code>SMTP_*</code>, <code>MAIL_FROM</code></td><td>Turn on mail. Also needed for push notifications.</td></tr>
 <tr><td><code>BACKUP_TARGET</code>, <code>BACKUP_PASSWORD</code>, ...</td><td>Encrypted off-site backup (SFTP, S3 or WebDAV). Off by default.</td></tr>
 <tr><td><code>BACKUP_DAYS</code>, <code>CURRENCY</code>, <code>PUSH</code>, <code>SOURCE_URL</code></td><td>Days of local backups, currency text, notifications on/off, where the footer's source link points.</td></tr></table>

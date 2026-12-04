@@ -56,6 +56,10 @@ jobs:
             -e ADMIN_PASSWORD=only-for-this-check -e TZ=Europe/Stockholm smoke
           curl -fsS --retry 15 --retry-delay 1 --retry-all-errors http://127.0.0.1:8000/health || { docker logs smoke; exit 1; }
           curl -fsS http://127.0.0.1:8000/login > /dev/null || { docker logs smoke; exit 1; }
+          # The admin password reset must reach the container log, and only there.
+          docker exec smoke python reset_admin.py > reset.out
+          docker logs smoke 2>&1 | grep -q 'New password: ' || { echo "reset did not reach the log"; exit 1; }
+          ! grep -q 'New password: ' reset.out
       - uses: docker/build-push-action@v6
         with:
           context: .

@@ -9,6 +9,7 @@ os.environ.pop("PIN", None)
 import app as web
 import auth
 import mail
+import reset_admin
 import scoring
 import stats
 
@@ -125,6 +126,7 @@ class Web(unittest.TestCase):
         q("delete from matches")
         q("delete from places")
         q("delete from players")
+        q("delete from admin_auth")
         self.sent = []
         patcher = mock.patch.object(mail, "send", lambda msgs: self.sent.extend(msgs) or [])
         patcher.start()
@@ -193,6 +195,56 @@ class Web(unittest.TestCase):
         for _ in range(5):
             self.post(c, "/admin/login", password="wrong")
         self.assertEqual(self.post(c, "/admin/login", password="correct-horse-battery").status_code, 429)
+
+    # ---------- version 0.19: reset of the admin password ----------
+    def reset_password(self):
+        log = os.path.join(tempfile.mkdtemp(), "log")
+        reset_admin.reset(web.DB, log)
+        with open(log) as f:
+            return re.search(r"New password: (\S+)", f.read()).group(1)
+
+    def admin_login(self, password):
+        c = web.app.test_client()
+        self.post(c, "/admin/login", password=password)
+        return c
+
+    def is_admin(self, c):
+        return c.get("/admin").status_code == 200
+
+    def test_admin_password_reset(self):
+        bo = self.login("Bo")
+        new = self.reset_password()
+        self.assertNotIn(new, str(q("select * from admin_auth")))
+        self.assertTrue(self.admin.get("/admin").location.endswith("/admin/login"))   # old session ended
+        self.assertTrue(self.logged_in(bo))
+        self.assertFalse(self.is_admin(self.admin_login("correct-horse-battery")))
+        c = self.admin_login(new)
+        for url in ("/", "/admin", "/stats", "/places"):
+            self.assertTrue(c.get(url).location.endswith("/admin/password"), url)
+        self.post(c, "/admin", action="add", name="Early")
+        self.assertNotIn("Early", str(q("select name from players")))
+        for password, again, message in (("short", "short", "at least 10"), ("my-own-password", "other-password", "not the same"),
+                                         (new, new, "different password")):
+            self.assertIn(message, self.post(c, "/admin/password", password=password, again=again).text)
+        other = self.admin_login(new)
+        self.post(c, "/admin/password", password="my-own-password", again="my-own-password")
+        self.assertTrue(self.is_admin(c))
+        self.assertFalse(self.is_admin(other))
+        self.assertFalse(self.is_admin(self.admin_login(new)))
+        self.assertTrue(self.is_admin(self.admin_login("my-own-password")))
+        self.assertTrue(c.get("/admin/password").location.endswith("/admin"))
+
+    def test_admin_password_page_is_for_the_admin(self):
+        self.reset_password()
+        for c in (web.app.test_client(), self.login("Bo")):
+            self.post(c, "/admin/password", password="my-own-password", again="my-own-password")
+        self.assertEqual(q("select must_change from admin_auth"), [(1,)])
+
+    def test_reset_keeps_the_password_if_the_log_fails(self):
+        with self.assertRaises(OSError):
+            reset_admin.reset(web.DB, "/nonexistent/log")
+        self.assertEqual(q("select * from admin_auth"), [])
+        self.assertTrue(self.is_admin(self.admin_login("correct-horse-battery")))
 
     def test_only_players_and_admin_change_a_match(self):
         ake, cia = self.login("Åke"), self.login("Cia")

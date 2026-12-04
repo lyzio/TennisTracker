@@ -97,6 +97,22 @@ The database is upgraded automatically on start.
 2. Add the players (or add e-mail addresses to existing ones).
 3. For each: **Mail a PIN link**, **Show a PIN link** (send it yourself) or **Set PIN**.
 
+### Forgotten admin password
+
+On the server, while the app is running:
+
+```bash
+podman exec tennis python reset_admin.py
+podman logs tennis 2>&1 | grep 'admin password'
+```
+
+A new random password is written to the log. Log in at `/admin` with it; you then have to choose your own
+(at least 10 characters). All admin sessions end; players are not affected.
+
+From then on the password is stored (hashed) in the database and `ADMIN_PASSWORD` in `tennis.env` is no longer used
+to log in, but the line must stay (the app needs it to start). Restoring an older database also brings back the
+admin password of that time; run the reset again. Too many wrong tries still lock the log in for 15 minutes.
+
 ## Mail
 
 | Key | Example |
@@ -162,7 +178,8 @@ It asks for the backup password and puts `tennis.db`, `vapid.pem` and `secret.ke
 as `*.before-restore`. Start the app again. Everybody stays logged in, because `secret.key` is restored too.
 
 After a **break-in**, add `--new-secret` (`... python restore.py --new-secret /in/<file>`): the login key is not restored, a new one
-is made, and everybody has to log in again (PINs are not affected). Change `ADMIN_PASSWORD` too.
+is made, and everybody has to log in again (PINs are not affected). Change the admin password too: start the app and
+run the reset under **Forgotten admin password**.
 
 Without the app, any computer with the free [age](https://age-encryption.org) tool can open a file:
 `age -d -o backup.tar.gz tennis-20261202.tar.gz.age` (asks for the password), then `tar xzf backup.tar.gz`.

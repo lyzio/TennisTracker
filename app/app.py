@@ -16,6 +16,7 @@ from flask import Flask, Response, abort, flash, g, redirect, render_template, r
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 import scoring
+import admin_pw
 import auth
 import mail
 import card
@@ -183,6 +184,7 @@ def init_db(path):
     with con:
         con.execute("PRAGMA journal_mode=WAL")
         con.executescript(SCHEMA)
+        con.executescript(admin_pw.TABLE)
         for table, columns in ADDED.items():
             have = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
             for col, kind in columns.items():
@@ -223,9 +225,6 @@ def sign(text):
     return hmac.new(app.config["SECRET_KEY"].encode(), text.encode(), hashlib.sha256).hexdigest()
 
 
-# Changing the admin password ends admin sessions.
-ADMIN_MARK = sign("admin:" + ADMIN_PASSWORD)
-
 init_db(DB)
 
 
@@ -241,6 +240,29 @@ def db():
 def close_db(_):
     if "db" in g:
         g.db.close()
+
+
+# Changing the admin password ends admin sessions.
+def admin_mark():
+    row = admin_pw.stored(db())
+    return sign("admin:" + (row["pass_hash"] if row else ADMIN_PASSWORD))
+
+
+def admin_password_ok(password):
+    row = admin_pw.stored(db())
+    if row:
+        return admin_pw.matches(row["pass_hash"], password)
+    return hmac.compare_digest(password.encode(), ADMIN_PASSWORD.encode())
+
+
+def must_change_password():
+    row = admin_pw.stored(db())
+    return bool(row and row["must_change"])
+
+
+def log_in_admin():
+    session.clear()
+    session["admin"], session["since"] = admin_mark(), time.time()
 
 
 # ---------- sessions ----------
@@ -299,7 +321,7 @@ def guard():
         request.max_content_length = PHOTO_REQUEST_MAX
     if request.endpoint in ("static", "health", "manifest", "service_worker"):
         return
-    if session.get("admin") == ADMIN_MARK and time.time() - session.get("since", 0) < ADMIN_HOURS * 3600:
+    if session.get("admin") and session["admin"] == admin_mark() and time.time() - session.get("since", 0) < ADMIN_HOURS * 3600:
         g.admin = True
     elif session.get("pid") and session.get("key"):
         g.player = db().execute("SELECT * FROM players WHERE id=? AND session_key=? AND pin_hash<>''",
@@ -312,6 +334,9 @@ def guard():
         if request.method == "GET":
             session["next"] = request.full_path.rstrip("?")
         return redirect(url_for("login"))
+    # After a reset nothing else works until the admin has chosen a password.
+    if g.admin and request.endpoint not in ("admin_password", "logout") and must_change_password():
+        return redirect(url_for("admin_password"))
 
 
 @app.after_request
@@ -390,13 +415,35 @@ def admin_login():
         if not limiter.take((ip, 900, 5), ("admin", 900, 30)):
             flash("Too many tries. Try again in 15 minutes.")
             return render_template("admin_login.html"), 429
-        if hmac.compare_digest(request.form.get("password", "").encode(), ADMIN_PASSWORD.encode()):
+        if admin_password_ok(request.form.get("password", "")):
             limiter.clear(ip)
-            session.clear()
-            session["admin"], session["since"] = ADMIN_MARK, time.time()
+            log_in_admin()
             return redirect(url_for("admin"))
         flash("Wrong password.")
     return render_template("admin_login.html")
+
+
+@app.route("/admin/password", methods=["GET", "POST"])
+def admin_password():
+    """Only used after a reset: replace the password that is in the log."""
+    if not g.admin:
+        return redirect(url_for("admin_login"))
+    if not must_change_password():
+        return redirect(url_for("admin"))
+    if request.method == "POST":
+        new = request.form.get("password", "")
+        if len(new) < admin_pw.MIN_LENGTH:
+            flash(f"Use at least {admin_pw.MIN_LENGTH} characters.")
+        elif new != request.form.get("again", ""):
+            flash("The two passwords are not the same.")
+        elif admin_password_ok(new):
+            flash("Choose a different password than the one from the log.")
+        else:
+            admin_pw.store(db(), new, must_change=False)
+            log_in_admin()
+            flash("Password changed.")
+            return redirect(url_for("admin"))
+    return render_template("admin_password.html", min_length=admin_pw.MIN_LENGTH)
 
 
 @app.post("/logout")
