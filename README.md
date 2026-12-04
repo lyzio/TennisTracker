@@ -97,6 +97,14 @@ The database is upgraded automatically on start.
 2. Add the players (or add e-mail addresses to existing ones).
 3. For each: **Mail a PIN link**, **Show a PIN link** (send it yourself) or **Set PIN**.
 
+Later, per player:
+
+* **Unlock**: lifts the block after too many wrong PINs. The PIN stays the same.
+* **Remove login**: the player is logged out and the calendar link, notification devices and mail links already sent stop
+  working. Mails are still sent to the player, and the links in new mails work.
+
+A date-suggestion link in a mail works up to and including the last suggested day.
+
 ### Forgotten admin password
 
 On the server, while the app is running:
@@ -112,6 +120,11 @@ A new random password is written to the log. Log in at `/admin` with it; you the
 From then on the password is stored (hashed) in the database and `ADMIN_PASSWORD` in `tennis.env` is no longer used
 to log in, but the line must stay (the app needs it to start). Restoring an older database also brings back the
 admin password of that time; run the reset again. Too many wrong tries still lock the log in for 15 minutes.
+
+### Extra lock on /admin with Authelia (optional)
+
+If you run [Authelia](https://www.authelia.com/), it can ask for a second factor before `/admin` is shown. Examples for
+Caddy, nginx and Traefik, and how to test it: [`authelia/`](authelia/README.md).
 
 ## Mail
 

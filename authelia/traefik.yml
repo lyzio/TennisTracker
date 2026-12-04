@@ -1,0 +1,28 @@
+# TennisTracker with Authelia in front of /admin (Traefik, file provider).
+# NOT tried against a real Authelia. Use a current Traefik version.
+# Replace: tennis.example.com, websecure (your HTTPS entry point), authelia:9091,
+# and http://tennis:8000 (where Traefik reaches the app). Set up TLS as for your other sites.
+# If you already have an Authelia middleware, use its name and leave out "middlewares" below.
+http:
+  routers:
+    tennis:
+      rule: "Host(`tennis.example.com`)"
+      entryPoints: [websecure]
+      service: tennis
+      tls: {}
+    tennis-admin:        # longer rule, so it wins for the admin pages
+      rule: "Host(`tennis.example.com`) && (Path(`/admin`) || PathPrefix(`/admin/`))"
+      entryPoints: [websecure]
+      middlewares: [tennis-authelia]
+      service: tennis
+      tls: {}
+  middlewares:
+    tennis-authelia:
+      forwardAuth:
+        address: "http://authelia:9091/api/authz/forward-auth"
+        trustForwardHeader: true
+  services:
+    tennis:
+      loadBalancer:
+        servers:
+          - url: "http://tennis:8000"

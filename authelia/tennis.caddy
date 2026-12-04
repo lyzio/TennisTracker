@@ -1,0 +1,12 @@
+# TennisTracker with Authelia in front of /admin (Caddy). Use this INSTEAD of the plain tennis.caddy.
+# Replace: tennis.example.com, authelia:9091 (where Caddy reaches Authelia), 127.0.0.1:8103 (the app).
+tennis.example.com {
+	encode gzip
+
+	@admin path /admin /admin/*
+	forward_auth @admin authelia:9091 {
+		uri /api/authz/forward-auth
+	}
+
+	reverse_proxy 127.0.0.1:8103
+}

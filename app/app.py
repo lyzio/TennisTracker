@@ -171,7 +171,8 @@ ADDED = {
                 "token_expires": "REAL NOT NULL DEFAULT 0",
                 "full_name": "TEXT NOT NULL DEFAULT ''", "push_off": "TEXT NOT NULL DEFAULT ''",
                 "push_lead": "INTEGER NOT NULL DEFAULT 60", "push_mail": "INTEGER NOT NULL DEFAULT 1",
-                "year_mail": "INTEGER NOT NULL DEFAULT 1", "cal_token": "TEXT NOT NULL DEFAULT ''"},
+                "year_mail": "INTEGER NOT NULL DEFAULT 1", "cal_token": "TEXT NOT NULL DEFAULT ''",
+                "link_key": "TEXT NOT NULL DEFAULT ''"},
 }
 MAX_LINKS = 10
 # "Just games" scoring: the loser's points that can be noted for a finished game.
@@ -703,9 +704,11 @@ def admin_action(f):
         else:
             flash(f"PIN link mailed to {display(p)}.")
     elif action == "block":
-        with db():
-            db().execute("UPDATE players SET pin_hash='', session_key='', token_hash='' WHERE id=?", (pid,))
-        flash(f"{display(p)} can no longer log in.")
+        block_player(pid)
+        flash(f"{display(p)} can no longer log in. The calendar link, notifications and old mail links are removed.")
+    elif action == "unlock":
+        limiter.clear("pin:" + p["name"].casefold())
+        flash(f"{display(p)} can try to log in again. The PIN is the same.")
     elif action == "delete":
         try:
             with db():
@@ -714,6 +717,16 @@ def admin_action(f):
         except sqlite3.IntegrityError:
             flash("That player has matches, so it can't be removed.")
     return None
+
+
+def block_player(pid):
+    """Shut out everything the player already has. Mails sent after this have new links that work."""
+    with db():
+        db().execute("UPDATE players SET pin_hash='', session_key='', token_hash='', cal_token='', link_key=? WHERE id=?",
+                     (secrets.token_hex(8), pid))
+        db().execute("DELETE FROM push_subs WHERE player_id=?", (pid,))
+        for r in db().execute("SELECT id FROM invites WHERE player_id=?", (pid,)).fetchall():
+            db().execute("UPDATE invites SET nonce=? WHERE id=?", (secrets.token_hex(8), r["id"]))
 
 
 # ---------- data helpers ----------
@@ -2368,7 +2381,10 @@ def push_settings():
 
 # ---------- date proposals ----------
 def prop_token(prop_id, player_id):
-    return f"{prop_id}-{player_id}-{sign('prop:%d:%d' % (prop_id, player_id))[:40]}"
+    # link_key is empty until the player's login is removed, so links sent earlier by others stay valid.
+    row = db().execute("SELECT link_key FROM players WHERE id=?", (player_id,)).fetchone()
+    text = "prop:%d:%d" % (prop_id, player_id) + (":" + row["link_key"] if row and row["link_key"] else "")
+    return f"{prop_id}-{player_id}-{sign(text)[:40]}"
 
 
 def load_proposal(pid):
@@ -2636,6 +2652,10 @@ def proposal_token(token):
     if not row or who not in (row["p1"], row["p2"]) or not hmac.compare_digest(token.encode(), prop_token(pid, who).encode()):
         abort(404)
     prop = load_proposal(pid)
+    # The link works up to and including the last suggested day.
+    if not any(not d["past"] for d in prop["dates"]):
+        flash("That link has expired. Log in to see the suggestion.")
+        return redirect(url_for("login"))
     if request.method == "POST":
         act = request.form.get("act")
         if act == "answer" and not prop["match_id"]:

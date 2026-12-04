@@ -500,6 +500,75 @@ class Web(unittest.TestCase):
         self.assertEqual(q("select match_id is not null from proposals"), [(1,)])
         self.assertTrue([m for m in self.sent if "Invitation" in m["Subject"]])
 
+    # ---------- version 0.20: security ----------
+    def proposal(self, *days):
+        self.sent.clear()
+        ake = self.login("Åke")
+        self.post(ake, "/proposal/new", p1=str(self.ids["Åke"]), p2=str(self.ids["Bo"]), best_of="3", games="6",
+                  next_by="loser", remind_days="7", day=[self.day(d) for d in days], after=[""] * len(days))
+        link = re.search(r"/p/(\S+)", self.sent[-1].get_body(("plain",)).get_content()).group(1)
+        return q("select max(id) from proposals")[0][0], "/p/" + link
+
+    def token(self, kind, *args):
+        with web.app.app_context():
+            return getattr(web, kind)(*args)
+
+    def test_remove_login_shuts_out_everything(self):
+        bo, ake = self.ids["Bo"], self.ids["Åke"]
+        pid, link = self.proposal(3)
+        other = "/p/" + self.token("prop_token", pid, ake)
+        _, mid = self.new(self.admin, "Åke", "Bo", action="plan")
+        q("insert into invites(match_id,player_id,nonce,answer,sent) values (?,?,'n1','yes',0)", mid, bo)
+        invite = {"id": q("select id from invites where player_id=?", bo)[0][0], "nonce": "n1"}
+        rsvp = "/rsvp/" + self.token("rsvp_token", invite)
+        q("update players set cal_token=? where id=?", "c" * 30, bo)
+        q("insert into push_subs(player_id,endpoint,p256dh,auth,created) values (?,'e','p','a',0)", bo)
+        anon = web.app.test_client()
+        for url in (link, other, rsvp, "/cal/%s.ics" % ("c" * 30)):
+            self.assertEqual(anon.get(url).status_code, 200, url)
+        self.post(self.admin, "/admin", action="block", id=str(bo))
+        for url in (link, rsvp, "/cal/%s.ics" % ("c" * 30)):
+            self.assertEqual(anon.get(url).status_code, 404, url)
+        self.assertEqual(anon.get(other).status_code, 200)              # the other player's link is untouched
+        self.assertEqual(q("select count(*) from push_subs"), [(0,)])
+        self.assertEqual(q("select answer from invites where player_id=?", bo), [("yes",)])
+        # links made after this work again
+        self.assertEqual(anon.get("/p/" + self.token("prop_token", pid, bo)).status_code, 200)
+        invite["nonce"] = q("select nonce from invites where id=?", invite["id"])[0][0]
+        self.assertEqual(anon.get("/rsvp/" + self.token("rsvp_token", invite)).status_code, 200)
+
+    def test_unlock(self):
+        old = self.login("Bo")
+        for _ in range(5):
+            self.login("Bo", "000001")
+        self.assertFalse(self.logged_in(self.login("Bo")))
+        self.post(self.login("Åke"), "/admin", action="unlock", id=str(self.ids["Bo"]))      # not the admin
+        self.assertFalse(self.logged_in(self.login("Bo")))
+        before = q("select pin_hash, session_key from players where id=?", self.ids["Bo"])
+        self.assertIn("The PIN is the same", self.post(self.admin, "/admin", action="unlock", id=str(self.ids["Bo"])).text)
+        self.assertEqual(q("select pin_hash, session_key from players where id=?", self.ids["Bo"]), before)
+        self.assertTrue(self.logged_in(self.login("Bo")))
+        self.assertTrue(self.logged_in(old))
+
+    def test_date_link_expires_after_the_last_day(self):
+        pid, link = self.proposal(2, 4)
+        anon = web.app.test_client()
+
+        def move(first, last):
+            ids = [r[0] for r in q("select id from proposal_dates where proposal_id=? order by day", pid)]
+            for i, day in zip(ids, (first, last)):
+                q("update proposal_dates set day=? where id=?", self.day(day), i)
+
+        move(-2, 0)                                                     # the last day itself still works
+        self.assertEqual(anon.get(link).status_code, 200)
+        move(-3, -1)
+        self.assertIn("/login", anon.get(link).location)
+        self.assertIn("has expired", self.post(anon, link, act="answer").text)
+        self.assertEqual(self.login("Bo").get("/proposal/%d" % pid).status_code, 200)
+        ake = self.login("Åke")
+        self.post(ake, "/proposal/%d" % pid, act="add", day=[self.day(5)], after=[""])
+        self.assertEqual(anon.get(link).status_code, 200)               # a later day brings it back
+
     def test_proposal_permissions_and_limits(self):
         cia = self.login("Cia")
         r = self.post(cia, "/proposal/new", p1=str(self.ids["Åke"]), p2=str(self.ids["Bo"]), best_of="3", games="6",

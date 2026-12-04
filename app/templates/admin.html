@@ -41,7 +41,9 @@
   </form>
   <form method="post">
     <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ p.id }}">
-    {% if p.pin_hash %}<button class="danger" name="action" value="block">Remove login</button>{% endif %}
+    {% if p.pin_hash %}<button name="action" value="unlock">Unlock</button>
+    <button class="danger" name="action" value="block">Remove login</button>
+    <p class="muted">Unlock: after too many wrong PINs. Remove login: also removes the calendar link, notifications and old mail links.</p>{% endif %}
     {% if p.id not in used %}<button class="danger" name="action" value="delete">Delete player</button>{% endif %}
   </form>
 </details>

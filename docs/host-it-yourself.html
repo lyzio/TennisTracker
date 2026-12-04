@@ -19,6 +19,7 @@ cp tennis.env.example tennis.env &amp;&amp; chmod 600 tennis.env
 podman-compose -f tennis-compose.yaml up -d
 curl -s 127.0.0.1:8103/health        # ok</pre>
 <p>Point your reverse proxy at <code>127.0.0.1:8103</code>. Then open <code>/admin</code>, log in with <code>ADMIN_PASSWORD</code>, add the players and give each a PIN.</p>
+<p>Optional: if you run Authelia, it can ask for a second factor before the admin page. <a href="https://github.com/lyzio/TennisTracker/tree/master/authelia">Examples for Caddy, nginx and Traefik</a>.</p>
 <h2>Settings</h2>
 <table><tr><th>Setting</th><th>What it does</th></tr>
 <tr><td><code>ADMIN_PASSWORD</code></td><td>Password for /admin (at least 10 characters). Forgotten: <code>podman exec tennis python reset_admin.py</code>, then read the new one in <code>podman logs tennis</code>.</td></tr>
